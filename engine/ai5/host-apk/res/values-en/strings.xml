@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai5_err_title">Unable to Start AI5WIN Game</string>
+    <string name="ai5_err_storage_permission">Allow storage access to read the game and write saves in its folder. On Android 11 or later, grant All files access.</string>
+    <string name="ai5_btn_grant_permission">Grant Permission</string>
+    <string name="ai5_btn_close">Close</string>
+</resources>

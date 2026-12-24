@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## v0.1.2
+
+- 发布 APK 资产改为固定资产名 `Tyranor-Next-AI5WIN.apk`（`tools/ai5/build-apk.py` 输出与 Release 附件），对齐 `Tyranor-Next` 外置 APK 引擎模块统一接入要求的固定直链（`releases/latest/download/Tyranor-Next-AI5WIN.apk`）与 `ExternalEngineModuleRegistryTest` 命名约定；构建脚本改为先 `aapt2 link --java` 生成 `R.java` 再编译宿主 Java，支持宿主侧引用字符串资源。
+- 宿主 `Ai5LaunchActivity` 增加存储权限引导（仿 AGE）：以共享存储路径（非应用私有目录）启动且未授权时先弹窗引导——Android 11+ 通过 `Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION` 打开「所有文件访问」授权页（无对应页面时回退应用详情页），Android 8–10 请求 `WRITE_EXTERNAL_STORAGE`；返回前台已授权则自动继续启动，未授权则提示并结束；应用私有外部目录（`Android/data/com.tyranor.next.ai5/...`）不触发引导。`AndroidManifest.xml` 的 `WRITE_EXTERNAL_STORAGE` `maxSdkVersion` 调整为 29、`Ai5LaunchActivity` 使用 `Theme.Translucent.NoTitleBar`，新增中/英/日三语言授权文案。
+
 ## v0.1.1
 
 - 新增补丁 `0002-tyn-add-Android-touch-input-and-virtual-pad.patch`：接管 Android 触摸（轻点=左键、长按 450ms=右键/取消、拖动仅移指针），右下角半透明虚拟按键条（按游戏默认布局 + `AI5SDL2.INI` 的 `VIRTUALPAD` / `VIRTUALPADKEYS` 覆盖；支持输入动作、SDL 键名与 `MENU` 中键）。

@@ -42,6 +42,8 @@ verify_upstream_mod = _load_tool("verify-upstream.py", "verify_upstream_build")
 build_deps_mod = _load_tool("build-deps.py", "build_deps_build")
 check_manifest_mod = _load_tool("check-host-manifest.py", "check_manifest_build")
 
+HOST_APK_NAME = "Tyranor-Next-AI5WIN.apk"
+
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="构建并校验 Tyranor-Next AI5WIN 外置宿主 APK")
@@ -226,6 +228,7 @@ def compile_host_java(
     android_jar: Path,
     host_dir: Path,
     stage_dir: Path,
+    extra_sources: list[Path] | None = None,
 ) -> Path:
     classes_dir = stage_dir / "classes"
     if classes_dir.exists():
@@ -234,6 +237,8 @@ def compile_host_java(
     sources = sorted((host_dir / "src" / "main" / "java").rglob("*.java"))
     if not sources:
         raise FileNotFoundError(f"找不到宿主 Java 源：{host_dir}")
+    if extra_sources:
+        sources.extend(extra_sources)
     javac = java_home / "bin" / "javac"
     cmd = [
         str(javac),
@@ -292,6 +297,7 @@ def link_resources(
     stage_dir: Path,
     version_code: int,
     version_name: str,
+    java_dir: Path | None = None,
 ) -> Path:
     res_dir = host_dir / "res"
     compiled_res = stage_dir / "res-compiled.zip"
@@ -315,6 +321,11 @@ def link_resources(
         "--version-name",
         version_name,
     ]
+    if java_dir is not None:
+        if java_dir.exists():
+            shutil.rmtree(java_dir)
+        java_dir.mkdir(parents=True)
+        cmd.extend(["--java", str(java_dir)])
     if compiled_res.is_file():
         cmd.append(str(compiled_res))
     run_cmd(cmd, log_prefix="aapt2")
@@ -521,18 +532,12 @@ def main(argv: list[str] | None = None) -> int:
                 f"[build-apk] {abi}: libmain.so + {len(libs_by_abi[abi]) - 1} 个依赖库已就绪"
             )
 
-        # 5. 宿主 Java 层与 APK 打包签名
+        # 5. 宿主 Java 层与 APK 打包签名（先 aapt2 link 生成 R.java，再随宿主源一起编译）
         stage_dir = build_root / "host-stage"
         if stage_dir.exists():
             shutil.rmtree(stage_dir)
         stage_dir.mkdir(parents=True)
-        classes_jar = compile_host_java(
-            java_home=java_home,
-            android_jar=android_jar,
-            host_dir=HOST_DIR,
-            stage_dir=stage_dir,
-        )
-        dex = dex_classes(classes_jar, stage_dir, d8, android_jar, min_sdk)
+        r_java_dir = stage_dir / "gen"
         base_apk = link_resources(
             aapt2=aapt2,
             android_jar=android_jar,
@@ -540,7 +545,16 @@ def main(argv: list[str] | None = None) -> int:
             stage_dir=stage_dir,
             version_code=version_code,
             version_name=version_name,
+            java_dir=r_java_dir,
         )
+        classes_jar = compile_host_java(
+            java_home=java_home,
+            android_jar=android_jar,
+            host_dir=HOST_DIR,
+            stage_dir=stage_dir,
+            extra_sources=sorted(r_java_dir.rglob("*.java")),
+        )
+        dex = dex_classes(classes_jar, stage_dir, d8, android_jar, min_sdk)
         unsigned_apk = package_apk(
             base_apk=base_apk,
             dex=dex,
@@ -550,7 +564,7 @@ def main(argv: list[str] | None = None) -> int:
         aligned_apk = stage_dir / "aligned.apk"
         out_dir = build_root / "out"
         out_dir.mkdir(parents=True, exist_ok=True)
-        final_apk = out_dir / f"ai5-host-{version_name}.apk"
+        final_apk = out_dir / HOST_APK_NAME
         signing = sign_apk(
             unsigned_apk=unsigned_apk,
             aligned_apk=aligned_apk,

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ai5_err_title">AI5WIN ゲームを起動できません</string>
+    <string name="ai5_err_storage_permission">ゲームの読み込みとセーブデータの書き込みにはストレージへのアクセスが必要です。Android 11 以降では「すべてのファイルへのアクセス」を許可してください。</string>
+    <string name="ai5_btn_grant_permission">権限を許可</string>
+    <string name="ai5_btn_close">閉じる</string>
+</resources>

@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Tyranor Next-AI5WIN</string>
+    <string name="ai5_err_title">无法启动 AI5WIN 游戏</string>
+    <string name="ai5_err_storage_permission">需要存储权限才能读取游戏并在游戏目录内写入存档。Android 11 及以上请授予「所有文件访问」权限。</string>
+    <string name="ai5_btn_grant_permission">前往授权</string>
+    <string name="ai5_btn_close">关闭</string>
 </resources>
