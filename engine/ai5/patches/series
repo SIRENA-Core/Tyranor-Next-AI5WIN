@@ -1,2 +1,5 @@
 # 按顺序应用到 ai5-sdl2 上游提交的补丁列表（由 export-patches.py 生成，勿手改）
 0001-tyn-add-Android-build-support.patch
+0002-tyn-add-Android-touch-input-and-virtual-pad.patch
+0003-tyn-support-Android-restart-via-host-activity-relaun.patch
+0004-tyn-fix-Android-touch-coordinates-and-virtual-pad-re.patch

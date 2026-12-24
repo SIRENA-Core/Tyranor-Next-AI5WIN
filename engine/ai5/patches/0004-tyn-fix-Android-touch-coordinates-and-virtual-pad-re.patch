@@ -1,0 +1,237 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Weiss-UltimateSavior <weiss450006@gmail.com>
+Date: Thu, 24 Dec 2026 21:17:26 +0800
+Subject: [PATCH] tyn: fix Android touch coordinates and virtual pad rendering
+
+
+diff --git a/src/android_ui.c b/src/android_ui.c
+index b1204d4686aaa6e7c8e3c456fdc5de1de292e434..9393ceef24babb822819ea50b54625f23b32c4ad 100644
+--- a/src/android_ui.c
++++ b/src/android_ui.c
+@@ -262,73 +262,86 @@ static int hit_button(float x, float y)
+ 	return -1;
+ }
+ 
+-static void pulse_input(enum input_event_type type)
++static void press_input(enum input_event_type type)
+ {
+-	if (type == INPUT_NONE)
+-		return;
+-	input_key_event(type, true);
+-	input_key_event(type, false);
++	if (type != INPUT_NONE)
++		input_key_event(type, true);
+ }
+ 
+-static void push_key_click(SDL_Keycode key)
++static void release_input(enum input_event_type type)
++{
++	if (type != INPUT_NONE)
++		input_key_event(type, false);
++}
++
++static void push_key_event(SDL_Keycode key, bool down)
+ {
+ 	if (key == SDLK_UNKNOWN)
+ 		return;
+ 	SDL_Event ev;
+ 	SDL_zero(ev);
+-	ev.type = SDL_KEYDOWN;
++	ev.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+ 	ev.key.timestamp = SDL_GetTicks();
+ 	ev.key.windowID = gfx.window_id;
+-	ev.key.state = SDL_PRESSED;
++	ev.key.state = down ? SDL_PRESSED : SDL_RELEASED;
+ 	ev.key.keysym.sym = key;
+ 	ev.key.keysym.scancode = SDL_GetScancodeFromKey(key);
+ 	SDL_PushEvent(&ev);
+-	ev.type = SDL_KEYUP;
+-	ev.key.state = SDL_RELEASED;
+-	SDL_PushEvent(&ev);
+ }
+ 
+-static void push_mouse_click(Uint8 button)
++static void push_mouse_event(Uint8 button, bool down)
+ {
+ 	int mx, my;
+ 	SDL_GetMouseState(&mx, &my);
+ 	SDL_Event ev;
+ 	SDL_zero(ev);
+-	ev.type = SDL_MOUSEBUTTONDOWN;
++	ev.type = down ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+ 	ev.button.timestamp = SDL_GetTicks();
+ 	ev.button.windowID = gfx.window_id;
+ 	ev.button.which = SDL_TOUCH_MOUSEID;
+ 	ev.button.button = button;
+-	ev.button.state = SDL_PRESSED;
++	ev.button.state = down ? SDL_PRESSED : SDL_RELEASED;
+ 	ev.button.clicks = 1;
+ 	ev.button.x = mx;
+ 	ev.button.y = my;
+ 	SDL_PushEvent(&ev);
+-	ev.type = SDL_MOUSEBUTTONUP;
+-	ev.button.state = SDL_RELEASED;
+-	SDL_PushEvent(&ev);
+ }
+ 
+-static void fire_button(const struct pad_button *b)
++static void button_press(const struct pad_button *b)
+ {
+ 	if (b->input != INPUT_NONE) {
+-		pulse_input(b->input);
++		press_input(b->input);
+ 		SDL_Keycode alias = input_key_alias(b->input);
+ 		if (alias != SDLK_UNKNOWN)
+-			push_key_click(alias);
++			push_key_event(alias, true);
+ 	}
+ 	if (b->mouse_button)
+-		push_mouse_click((Uint8)b->mouse_button);
++		push_mouse_event((Uint8)b->mouse_button, true);
+ 	else if (b->input == INPUT_NONE && b->key != SDLK_UNKNOWN)
+-		push_key_click(b->key);
++		push_key_event(b->key, true);
++}
++
++static void button_release(const struct pad_button *b)
++{
++	if (b->input != INPUT_NONE) {
++		release_input(b->input);
++		SDL_Keycode alias = input_key_alias(b->input);
++		if (alias != SDLK_UNKNOWN)
++			push_key_event(alias, false);
++	}
++	if (b->mouse_button)
++		push_mouse_event((Uint8)b->mouse_button, false);
++	else if (b->input == INPUT_NONE && b->key != SDLK_UNKNOWN)
++		push_key_event(b->key, false);
+ }
+ 
+ void android_ui_poll(void)
+ {
+ 	if (touch.state == TOUCH_PENDING && SDL_GetTicks() - touch.down_time >= LONG_PRESS_MS) {
+ 		touch.state = TOUCH_LONG_PRESSED;
+-		pulse_input(INPUT_CANCEL);
+-		push_mouse_click(SDL_BUTTON_RIGHT);
++		press_input(INPUT_CANCEL);
++		push_key_event(SDLK_ESCAPE, true);
++		push_mouse_event(SDL_BUTTON_RIGHT, true);
+ 		gfx_screen_dirty();
+ 	}
+ }
+@@ -349,6 +362,7 @@ void android_ui_touch_down(SDL_FingerID finger, float x, float y)
+ 			touch.state = TOUCH_BUTTON;
+ 			touch.button = hit;
+ 			touch.button_pressed = true;
++			button_press(&pad_buttons[hit]);
+ 			gfx_screen_dirty();
+ 			return;
+ 		}
+@@ -369,6 +383,10 @@ void android_ui_touch_motion(SDL_FingerID finger, float x, float y)
+ 		bool pressed = hit_button(x, y) == touch.button;
+ 		if (pressed != touch.button_pressed) {
+ 			touch.button_pressed = pressed;
++			if (pressed)
++				button_press(&pad_buttons[touch.button]);
++			else
++				button_release(&pad_buttons[touch.button]);
+ 			gfx_screen_dirty();
+ 		}
+ 		break;
+@@ -391,17 +409,24 @@ void android_ui_touch_up(SDL_FingerID finger, float x, float y)
+ 	touch.button_pressed = false;
+ 	switch (state) {
+ 	case TOUCH_BUTTON:
+-		if (pressed && button >= 0 && hit_button(x, y) == button)
+-			fire_button(&pad_buttons[button]);
++		if (pressed && button >= 0)
++			button_release(&pad_buttons[button]);
+ 		gfx_screen_dirty();
+ 		break;
+ 	case TOUCH_PENDING:
+ 		if (held < LONG_PRESS_MS) {
+ 			// 轻点 = 左键点击（脉冲 + 合成左键事件）
+-			pulse_input(INPUT_ACTIVATE);
+-			push_mouse_click(SDL_BUTTON_LEFT);
++			press_input(INPUT_ACTIVATE);
++			release_input(INPUT_ACTIVATE);
++			push_mouse_event(SDL_BUTTON_LEFT, true);
++			push_mouse_event(SDL_BUTTON_LEFT, false);
+ 		}
+ 		break;
++	case TOUCH_LONG_PRESSED:
++		release_input(INPUT_CANCEL);
++		push_key_event(SDLK_ESCAPE, false);
++		push_mouse_event(SDL_BUTTON_RIGHT, false);
++		break;
+ 	default:
+ 		break;
+ 	}
+@@ -428,8 +453,12 @@ void android_ui_draw(void)
+ {
+ 	android_ui_poll();
+ 	if (!config.virtual_pad || nr_pad_buttons <= 0 || !gfx.renderer)
+-		return;	ensure_label_textures();
++		return;
++	ensure_label_textures();
+ 	ensure_layout((int)gfx_view.w, (int)gfx_view.h);
++	// 保存并恢复绘制状态：否则残留的白色会污染下一帧 SDL_RenderClear 的清屏色（画面外白边）
++	Uint8 prev_r, prev_g, prev_b, prev_a;
++	SDL_GetRenderDrawColor(gfx.renderer, &prev_r, &prev_g, &prev_b, &prev_a);
+ 	SDL_BlendMode prev_blend;
+ 	SDL_GetRenderDrawBlendMode(gfx.renderer, &prev_blend);
+ 	SDL_SetRenderDrawBlendMode(gfx.renderer, SDL_BLENDMODE_BLEND);
+@@ -461,6 +490,7 @@ void android_ui_draw(void)
+ 		};
+ 		SDL_RenderCopy(gfx.renderer, b->label_tex, NULL, &dst);
+ 	}
++	SDL_SetRenderDrawColor(gfx.renderer, prev_r, prev_g, prev_b, prev_a);
+ 	SDL_SetRenderDrawBlendMode(gfx.renderer, prev_blend);
+ }
+ 
+diff --git a/src/input.c b/src/input.c
+index 8043b992a2a8f77c7381d6ca0abb5723800a05e4..d46061f566bcca5ee100ed46eddb0d5f228eb4f9 100644
+--- a/src/input.c
++++ b/src/input.c
+@@ -328,11 +328,14 @@ static bool active_controller(int which)
+ }
+ 
+ #ifdef __ANDROID__
+-static void finger_to_logical(const SDL_TouchFingerEvent *e, float *x, float *y)
++static void finger_to_logical(float *x, float *y)
+ {
+-	int ww, wh;
+-	SDL_GetWindowSize(gfx.window, &ww, &wh);
+-	SDL_RenderWindowToLogical(gfx.renderer, (int)(e->x * ww), (int)(e->y * wh), x, y);
++	// SDL 在处理触摸时已同步更新合成鼠标位置（SDL_SendTouch -> SDL_SendMouseMotion）。
++	// 部分设备上 Java 侧触摸归一化基准（SurfaceView 宽度）与 SDL 窗口宽度不一致，
++	// 直接用 tfinger 归一化坐标乘窗口尺寸会偏移；复用与引擎光标一致的坐标链路。
++	int mx = 0, my = 0;
++	SDL_GetMouseState(&mx, &my);
++	SDL_RenderWindowToLogical(gfx.renderer, mx, my, x, y);
+ }
+ #endif
+ 
+@@ -384,19 +387,19 @@ void handle_events(void)
+ #ifdef __ANDROID__
+ 		case SDL_FINGERDOWN: {
+ 			float x, y;
+-			finger_to_logical(&e.tfinger, &x, &y);
++			finger_to_logical(&x, &y);
+ 			android_ui_touch_down(e.tfinger.fingerId, x, y);
+ 			break;
+ 		}
+ 		case SDL_FINGERMOTION: {
+ 			float x, y;
+-			finger_to_logical(&e.tfinger, &x, &y);
++			finger_to_logical(&x, &y);
+ 			android_ui_touch_motion(e.tfinger.fingerId, x, y);
+ 			break;
+ 		}
+ 		case SDL_FINGERUP: {
+ 			float x, y;
+-			finger_to_logical(&e.tfinger, &x, &y);
++			finger_to_logical(&x, &y);
+ 			android_ui_touch_up(e.tfinger.fingerId, x, y);
+ 			break;
+ 		}

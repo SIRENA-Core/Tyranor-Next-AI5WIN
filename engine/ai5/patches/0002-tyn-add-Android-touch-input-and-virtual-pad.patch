@@ -1,0 +1,677 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Weiss-UltimateSavior <weiss450006@gmail.com>
+Date: Thu, 24 Dec 2026 21:01:52 +0800
+Subject: [PATCH] tyn: add Android touch input and virtual pad
+
+
+diff --git a/include/ai5.h b/include/ai5.h
+index 6f841cd17b511a65e734cc7ab65977f82631aa12..2c51f2ca182e4b3d5cd4d583f3da915b726d0a07 100644
+--- a/include/ai5.h
++++ b/include/ai5.h
+@@ -115,6 +115,8 @@ struct config {
+ 	bool texthook_stdout;
+ 	bool no_warp_mouse;
+ 	bool map_no_wallslide;
++	bool virtual_pad;
++	char *virtual_pad_keys;
+ 	struct {
+ 		bool enabled;
+ 		float dead_zone;
+diff --git a/include/android_ui.h b/include/android_ui.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..dd6d72ee7900b45900446ede7d28f9e804e5721b
+--- /dev/null
++++ b/include/android_ui.h
+@@ -0,0 +1,29 @@
++/* Copyright (C) 2026 Tyranor-Next AI5WIN contributors
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://gnu.org/licenses/>.
++ */
++
++#ifndef AI5_ANDROID_UI_H
++#define AI5_ANDROID_UI_H
++
++#include <SDL.h>
++
++void android_ui_init(void);
++void android_ui_draw(void);
++void android_ui_touch_down(SDL_FingerID finger, float x, float y);
++void android_ui_touch_motion(SDL_FingerID finger, float x, float y);
++void android_ui_touch_up(SDL_FingerID finger, float x, float y);
++void android_ui_poll(void);
++
++#endif // AI5_ANDROID_UI_H
+diff --git a/meson.build b/meson.build
+index b929dbdc849344316bcba594d25403235915c379..ca28ed010470554b2ebe12d56d1be17b5bef32c7 100644
+--- a/meson.build
++++ b/meson.build
+@@ -122,6 +122,7 @@ if get_option('buildtype').startswith('release')
+ endif
+ 
+ if is_android
++  sources += ['src/android_ui.c']
+   shared_library('main', sources,
+     dependencies : deps,
+     c_args : ['-Wno-unused-parameter'],
+diff --git a/src/android_ui.c b/src/android_ui.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d0bcca7704201a0fee1841a5d02c82a131727a6
+--- /dev/null
++++ b/src/android_ui.c
+@@ -0,0 +1,466 @@
++/* Copyright (C) 2026 Tyranor-Next AI5WIN contributors
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://gnu.org/licenses/>.
++ */
++
++/*
++ * Android touch input translation and on-screen virtual pad.
++ *
++ * SDL synthesizes left mouse clicks for touches (which == SDL_TOUCH_MOUSEID),
++ * which cannot express right clicks or keyboard shortcuts. This module
++ * consumes the raw finger events instead:
++ *   - tap        -> INPUT_ACTIVATE pulse (+ synthetic left click)
++ *   - long press -> INPUT_CANCEL pulse (+ synthetic right click)
++ *   - drag       -> pointer movement only (SDL still tracks the mouse position)
++ * and draws a translucent row of virtual buttons in the bottom-right corner.
++ * Buttons default to a per-game layout and can be overridden with the
++ * AI5SDL2.INI keys VIRTUALPAD (0/1) and VIRTUALPADKEYS (comma separated).
++ */
++
++#include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++#include <SDL.h>
++#include <SDL_system.h>
++#include <SDL_ttf.h>
++#include <jni.h>
++
++#include "nulib.h"
++#include "ai5/game.h"
++#include "ai5.h"
++#include "gfx.h"
++#include "gfx_private.h"
++#include "input.h"
++#include "android_ui.h"
++
++#ifndef AI5_DATA_DIR
++#define AI5_DATA_DIR "."
++#endif
++
++#ifdef EMBED_TAHOMA
++extern unsigned char font_tahoma[];
++extern unsigned int font_tahoma_len;
++#endif
++
++#define PAD_MAX_BUTTONS 8
++#define PAD_BUTTON_HEIGHT 40
++#define PAD_BUTTON_SPACING 6
++#define PAD_MARGIN 10
++#define PAD_FONT_SIZE 15
++#define TOUCH_SLOP 14.0f
++#define LONG_PRESS_MS 450
++
++struct pad_button {
++	enum input_event_type input;
++	SDL_Keycode key;
++	int mouse_button;
++	char label[32];
++	int label_w;
++	int label_h;
++	SDL_Texture *label_tex;
++};
++
++static struct pad_button pad_buttons[PAD_MAX_BUTTONS];
++static int nr_pad_buttons;
++static SDL_Rect pad_rects[PAD_MAX_BUTTONS];
++static TTF_Font *pad_font;
++static bool pad_font_tried;
++
++enum touch_state {
++	TOUCH_IDLE,
++	TOUCH_PENDING,
++	TOUCH_BUTTON,
++	TOUCH_LONG_PRESSED,
++	TOUCH_DRAGGING,
++};
++
++static struct {
++	enum touch_state state;
++	SDL_FingerID finger;
++	uint32_t down_time;
++	float start_x, start_y;
++	int button;
++	bool button_pressed;
++} touch = { .state = TOUCH_IDLE, .button = -1 };
++
++static const char *default_pad_keys(void)
++{
++	switch (ai5_target_game) {
++	case GAME_ISAKU:
++		return "CANCEL,SPACE,S,L";
++	case GAME_SHUUSAKU:
++		return "CANCEL,SPACE,F1,MENU";
++	default:
++		return "CANCEL,CTRL,SPACE";
++	}
++}
++
++static const char *input_label(enum input_event_type type)
++{
++	switch (type) {
++	case INPUT_ACTIVATE: return "OK";
++	case INPUT_CANCEL: return "Esc";
++	case INPUT_UP: return "Up";
++	case INPUT_DOWN: return "Down";
++	case INPUT_LEFT: return "Left";
++	case INPUT_RIGHT: return "Right";
++	case INPUT_SHIFT: return "Shift";
++	case INPUT_CTRL: return "Ctrl";
++	case INPUT_SPACE: return "Space";
++	case INPUT_BACKSPACE: return "BS";
++	case INPUT_PAGE_UP: return "PgUp";
++	case INPUT_PAGE_DOWN: return "PgDn";
++	case INPUT_L: return "L";
++	case INPUT_S: return "S";
++	case INPUT_TAB: return "Tab";
++	default: return "";
++	}
++}
++
++static SDL_Keycode input_key_alias(enum input_event_type type)
++{
++	switch (type) {
++	case INPUT_ACTIVATE: return SDLK_RETURN;
++	case INPUT_CANCEL: return SDLK_ESCAPE;
++	case INPUT_UP: return SDLK_UP;
++	case INPUT_DOWN: return SDLK_DOWN;
++	case INPUT_LEFT: return SDLK_LEFT;
++	case INPUT_RIGHT: return SDLK_RIGHT;
++	case INPUT_SHIFT: return SDLK_LSHIFT;
++	case INPUT_CTRL: return SDLK_LCTRL;
++	case INPUT_SPACE: return SDLK_SPACE;
++	case INPUT_BACKSPACE: return SDLK_BACKSPACE;
++	case INPUT_PAGE_UP: return SDLK_PAGEUP;
++	case INPUT_PAGE_DOWN: return SDLK_PAGEDOWN;
++	case INPUT_L: return SDLK_l;
++	case INPUT_S: return SDLK_s;
++	case INPUT_TAB: return SDLK_TAB;
++	default: return SDLK_UNKNOWN;
++	}
++}
++
++static void ensure_font(void)
++{
++	if (pad_font || pad_font_tried)
++		return;
++	pad_font_tried = true;
++#ifdef EMBED_TAHOMA
++	SDL_RWops *rw = SDL_RWFromConstMem(font_tahoma, font_tahoma_len);
++	pad_font = TTF_OpenFontRW(rw, 1, PAD_FONT_SIZE);
++#else
++	pad_font = TTF_OpenFont(AI5_DATA_DIR "/fonts/wine_tahoma.ttf", PAD_FONT_SIZE);
++#endif
++	if (!pad_font)
++		WARNING("Failed to load virtual pad font: %s", TTF_GetError());
++}
++
++static void add_pad_button(const char *token)
++{
++	if (nr_pad_buttons >= PAD_MAX_BUTTONS) {
++		WARNING("Too many virtual pad buttons (max %d)", PAD_MAX_BUTTONS);
++		return;
++	}
++	struct pad_button *b = &pad_buttons[nr_pad_buttons];
++	memset(b, 0, sizeof(*b));
++	b->input = INPUT_NONE;
++	b->key = SDLK_UNKNOWN;
++	b->mouse_button = 0;
++	if (!strcasecmp(token, "MENU")) {
++		// 中键点击：臭作等的上下文菜单
++		b->mouse_button = SDL_BUTTON_MIDDLE;
++		snprintf(b->label, sizeof(b->label), "Menu");
++	} else {
++		enum input_event_type type = parse_input_event_type(token);
++		if (type != INPUT_NONE) {
++			b->input = type;
++			if (type == INPUT_CANCEL)
++				b->mouse_button = SDL_BUTTON_RIGHT;
++			snprintf(b->label, sizeof(b->label), "%s", input_label(type));
++		} else {
++			SDL_Keycode key = SDL_GetKeyFromName(token);
++			if (key == SDLK_UNKNOWN) {
++				WARNING("Invalid virtual pad key: \"%s\"", token);
++				return;
++			}
++			b->key = key;
++			snprintf(b->label, sizeof(b->label), "%s", SDL_GetKeyName(key));
++		}
++	}
++	b->label_w = strlen(b->label) * 8;
++	b->label_h = PAD_FONT_SIZE;
++	if (pad_font && TTF_SizeUTF8(pad_font, b->label, &b->label_w, &b->label_h) != 0) {
++		b->label_w = strlen(b->label) * 8;
++		b->label_h = PAD_FONT_SIZE;
++	}
++	nr_pad_buttons++;
++}
++
++void android_ui_init(void)
++{
++	ensure_font();
++	const char *keys = config.virtual_pad_keys ? config.virtual_pad_keys : default_pad_keys();
++	char *copy = xstrdup(keys);
++	char *saveptr = NULL;
++	for (char *tok = strtok_r(copy, ",", &saveptr); tok; tok = strtok_r(NULL, ",", &saveptr)) {
++		while (*tok == ' ' || *tok == '\t')
++			tok++;
++		size_t len = strlen(tok);
++		while (len > 0 && (tok[len - 1] == ' ' || tok[len - 1] == '\t'))
++			tok[--len] = '\0';
++		if (*tok)
++			add_pad_button(tok);
++	}
++	free(copy);
++}
++
++static void ensure_layout(int view_w, int view_h)
++{
++	int total = 0;
++	for (int i = 0; i < nr_pad_buttons; i++) {
++		int w = pad_buttons[i].label_w + 18;
++		if (w < 40)
++			w = 40;
++		pad_rects[i].w = w;
++		pad_rects[i].h = PAD_BUTTON_HEIGHT;
++		total += w;
++	}
++	if (nr_pad_buttons > 1)
++		total += PAD_BUTTON_SPACING * (nr_pad_buttons - 1);
++	int x = view_w - PAD_MARGIN - total;
++	int y = view_h - PAD_MARGIN - PAD_BUTTON_HEIGHT;
++	for (int i = 0; i < nr_pad_buttons; i++) {
++		pad_rects[i].x = x;
++		pad_rects[i].y = y;
++		x += pad_rects[i].w + PAD_BUTTON_SPACING;
++	}
++}
++
++static int hit_button(float x, float y)
++{
++	if (!config.virtual_pad || nr_pad_buttons <= 0)
++		return -1;
++	ensure_layout((int)gfx_view.w, (int)gfx_view.h);
++	for (int i = 0; i < nr_pad_buttons; i++) {
++		const SDL_Rect *r = &pad_rects[i];
++		if (x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h)
++			return i;
++	}
++	return -1;
++}
++
++static void pulse_input(enum input_event_type type)
++{
++	if (type == INPUT_NONE)
++		return;
++	input_key_event(type, true);
++	input_key_event(type, false);
++}
++
++static void push_key_click(SDL_Keycode key)
++{
++	if (key == SDLK_UNKNOWN)
++		return;
++	SDL_Event ev;
++	SDL_zero(ev);
++	ev.type = SDL_KEYDOWN;
++	ev.key.timestamp = SDL_GetTicks();
++	ev.key.windowID = gfx.window_id;
++	ev.key.state = SDL_PRESSED;
++	ev.key.keysym.sym = key;
++	ev.key.keysym.scancode = SDL_GetScancodeFromKey(key);
++	SDL_PushEvent(&ev);
++	ev.type = SDL_KEYUP;
++	ev.key.state = SDL_RELEASED;
++	SDL_PushEvent(&ev);
++}
++
++static void push_mouse_click(Uint8 button)
++{
++	int mx, my;
++	SDL_GetMouseState(&mx, &my);
++	SDL_Event ev;
++	SDL_zero(ev);
++	ev.type = SDL_MOUSEBUTTONDOWN;
++	ev.button.timestamp = SDL_GetTicks();
++	ev.button.windowID = gfx.window_id;
++	ev.button.which = SDL_TOUCH_MOUSEID;
++	ev.button.button = button;
++	ev.button.state = SDL_PRESSED;
++	ev.button.clicks = 1;
++	ev.button.x = mx;
++	ev.button.y = my;
++	SDL_PushEvent(&ev);
++	ev.type = SDL_MOUSEBUTTONUP;
++	ev.button.state = SDL_RELEASED;
++	SDL_PushEvent(&ev);
++}
++
++static void fire_button(const struct pad_button *b)
++{
++	if (b->input != INPUT_NONE) {
++		pulse_input(b->input);
++		SDL_Keycode alias = input_key_alias(b->input);
++		if (alias != SDLK_UNKNOWN)
++			push_key_click(alias);
++	}
++	if (b->mouse_button)
++		push_mouse_click((Uint8)b->mouse_button);
++	else if (b->input == INPUT_NONE && b->key != SDLK_UNKNOWN)
++		push_key_click(b->key);
++}
++
++void android_ui_poll(void)
++{
++	if (touch.state == TOUCH_PENDING && SDL_GetTicks() - touch.down_time >= LONG_PRESS_MS) {
++		touch.state = TOUCH_LONG_PRESSED;
++		pulse_input(INPUT_CANCEL);
++		push_mouse_click(SDL_BUTTON_RIGHT);
++		gfx_screen_dirty();
++	}
++}
++
++void android_ui_touch_down(SDL_FingerID finger, float x, float y)
++{
++	if (touch.state != TOUCH_IDLE)
++		return;
++	touch.finger = finger;
++	touch.start_x = x;
++	touch.start_y = y;
++	touch.down_time = SDL_GetTicks();
++	touch.button = -1;
++	touch.button_pressed = false;
++	if (config.virtual_pad && nr_pad_buttons > 0) {
++		int hit = hit_button(x, y);
++		if (hit >= 0) {
++			touch.state = TOUCH_BUTTON;
++			touch.button = hit;
++			touch.button_pressed = true;
++			gfx_screen_dirty();
++			return;
++		}
++	}
++	touch.state = TOUCH_PENDING;
++}
++
++void android_ui_touch_motion(SDL_FingerID finger, float x, float y)
++{
++	if (touch.state == TOUCH_IDLE || finger != touch.finger)
++		return;
++	switch (touch.state) {
++	case TOUCH_PENDING:
++		if (fabsf(x - touch.start_x) > TOUCH_SLOP || fabsf(y - touch.start_y) > TOUCH_SLOP)
++			touch.state = TOUCH_DRAGGING;
++		break;
++	case TOUCH_BUTTON: {
++		bool pressed = hit_button(x, y) == touch.button;
++		if (pressed != touch.button_pressed) {
++			touch.button_pressed = pressed;
++			gfx_screen_dirty();
++		}
++		break;
++	}
++	default:
++		break;
++	}
++}
++
++void android_ui_touch_up(SDL_FingerID finger, float x, float y)
++{
++	if (touch.state == TOUCH_IDLE || finger != touch.finger)
++		return;
++	enum touch_state state = touch.state;
++	int button = touch.button;
++	bool pressed = touch.button_pressed;
++	uint32_t held = SDL_GetTicks() - touch.down_time;
++	touch.state = TOUCH_IDLE;
++	touch.button = -1;
++	touch.button_pressed = false;
++	switch (state) {
++	case TOUCH_BUTTON:
++		if (pressed && button >= 0 && hit_button(x, y) == button)
++			fire_button(&pad_buttons[button]);
++		gfx_screen_dirty();
++		break;
++	case TOUCH_PENDING:
++		if (held < LONG_PRESS_MS) {
++			// 轻点 = 左键点击（脉冲 + 合成左键事件）
++			pulse_input(INPUT_ACTIVATE);
++			push_mouse_click(SDL_BUTTON_LEFT);
++		}
++		break;
++	default:
++		break;
++	}
++}
++
++static void ensure_label_textures(void)
++{
++	if (!pad_font || !gfx.renderer)
++		return;
++	for (int i = 0; i < nr_pad_buttons; i++) {
++		struct pad_button *b = &pad_buttons[i];
++		if (b->label_tex)
++			continue;
++		SDL_Color white = { 255, 255, 255, 255 };
++		SDL_Surface *s = TTF_RenderUTF8_Blended(pad_font, b->label, white);
++		if (!s)
++			continue;
++		b->label_tex = SDL_CreateTextureFromSurface(gfx.renderer, s);
++		SDL_FreeSurface(s);
++	}
++}
++
++void android_ui_draw(void)
++{
++	android_ui_poll();
++	if (!config.virtual_pad || nr_pad_buttons <= 0 || !gfx.renderer)
++		return;
++	ensure_label_textures();
++	ensure_layout((int)gfx_view.w, (int)gfx_view.h);
++	SDL_BlendMode prev_blend;
++	SDL_GetRenderDrawBlendMode(gfx.renderer, &prev_blend);
++	SDL_SetRenderDrawBlendMode(gfx.renderer, SDL_BLENDMODE_BLEND);
++	for (int i = 0; i < nr_pad_buttons; i++) {
++		struct pad_button *b = &pad_buttons[i];
++		const SDL_Rect *r = &pad_rects[i];
++		bool pressed = touch.state == TOUCH_BUTTON && touch.button == i && touch.button_pressed;
++		SDL_SetRenderDrawColor(gfx.renderer, 16, 16, 16, pressed ? 150 : 80);
++		SDL_RenderFillRect(gfx.renderer, r);
++		SDL_SetRenderDrawColor(gfx.renderer, 255, 255, 255, pressed ? 230 : 130);
++		SDL_RenderDrawRect(gfx.renderer, r);
++		if (!b->label_tex)
++			continue;
++		int tw, th;
++		SDL_QueryTexture(b->label_tex, NULL, NULL, &tw, &th);
++		float scale = 1.0f;
++		if (tw > r->w - 8)
++			scale = (float)(r->w - 8) / (float)tw;
++		if (th > r->h - 8) {
++			float s = (float)(r->h - 8) / (float)th;
++			if (s < scale)
++				scale = s;
++		}
++		SDL_Rect dst = {
++			r->x + (r->w - (int)(tw * scale)) / 2,
++			r->y + (r->h - (int)(th * scale)) / 2,
++			(int)(tw * scale),
++			(int)(th * scale)
++		};
++		SDL_RenderCopy(gfx.renderer, b->label_tex, NULL, &dst);
++	}
++	SDL_SetRenderDrawBlendMode(gfx.renderer, prev_blend);
++}
+diff --git a/src/gfx.c b/src/gfx.c
+index 56633c5b123d8624f3c3777e7ad4bab8f8b174e2..90427b92fcf397825461df3e2797c9d6aa419560 100644
+--- a/src/gfx.c
++++ b/src/gfx.c
+@@ -29,6 +29,9 @@
+ #include "game.h"
+ #include "gfx_private.h"
+ #include "vm.h"
++#ifdef __ANDROID__
++#include "android_ui.h"
++#endif
+ 
+ #define gfx_decode_direct(color) _gfx_decode_direct(color, __func__)
+ static inline SDL_Color _gfx_decode_direct(uint32_t color, const char *func)
+@@ -400,6 +403,9 @@ void gfx_update(void)
+ 	}
+ 	SDL_CALL(SDL_RenderClear, gfx.renderer);
+ 	SDL_CALL(SDL_RenderCopy, gfx.renderer, gfx.texture, NULL, NULL);
++#ifdef __ANDROID__
++	android_ui_draw();
++#endif
+ 	SDL_RenderPresent(gfx.renderer);
+ 	gfx_clean(gfx.screen);
+ }
+diff --git a/src/input.c b/src/input.c
+index 346f7ab7e78884e79d0114ad738ebab38748dcc4..8043b992a2a8f77c7381d6ca0abb5723800a05e4 100644
+--- a/src/input.c
++++ b/src/input.c
+@@ -24,6 +24,9 @@
+ #include "input.h"
+ #include "gfx_private.h"
+ #include "vm.h"
++#ifdef __ANDROID__
++#include "android_ui.h"
++#endif
+ 
+ static enum input_event_type controller_mappings[SDL_CONTROLLER_BUTTON_MAX] = {
+ 	[SDL_CONTROLLER_BUTTON_A] = INPUT_ACTIVATE,
+@@ -154,6 +157,9 @@ void input_init(void)
+ 	cursor_swap_event = SDL_RegisterEvents(1);
+ 	if (cursor_swap_event == (uint32_t)-1)
+ 		WARNING("Failed to register custom event type");
++#ifdef __ANDROID__
++	android_ui_init();
++#endif
+ }
+ 
+ static enum input_event_type input_event_from_keycode(SDL_Keycode k)
+@@ -321,6 +327,15 @@ static bool active_controller(int which)
+ 			SDL_GameControllerGetJoystick(controller));
+ }
+ 
++#ifdef __ANDROID__
++static void finger_to_logical(const SDL_TouchFingerEvent *e, float *x, float *y)
++{
++	int ww, wh;
++	SDL_GetWindowSize(gfx.window, &ww, &wh);
++	SDL_RenderWindowToLogical(gfx.renderer, (int)(e->x * ww), (int)(e->y * wh), x, y);
++}
++#endif
++
+ void handle_events(void)
+ {
+ 	SDL_Event e;
+@@ -351,13 +366,41 @@ void handle_events(void)
+ 		case SDL_MOUSEBUTTONDOWN:
+ 			if (e.button.windowID != gfx.window_id)
+ 				break;
++#ifdef __ANDROID__
++			if (e.button.which == SDL_TOUCH_MOUSEID)
++				break; // 触摸点击由 android_ui 状态机转译
++#endif
+ 			mouse_event(&e.button, true);
+ 			break;
+ 		case SDL_MOUSEBUTTONUP:
+ 			if (e.button.windowID != gfx.window_id)
+ 				break;
++#ifdef __ANDROID__
++			if (e.button.which == SDL_TOUCH_MOUSEID)
++				break;
++#endif
+ 			mouse_event(&e.button, false);
+ 			break;
++#ifdef __ANDROID__
++		case SDL_FINGERDOWN: {
++			float x, y;
++			finger_to_logical(&e.tfinger, &x, &y);
++			android_ui_touch_down(e.tfinger.fingerId, x, y);
++			break;
++		}
++		case SDL_FINGERMOTION: {
++			float x, y;
++			finger_to_logical(&e.tfinger, &x, &y);
++			android_ui_touch_motion(e.tfinger.fingerId, x, y);
++			break;
++		}
++		case SDL_FINGERUP: {
++			float x, y;
++			finger_to_logical(&e.tfinger, &x, &y);
++			android_ui_touch_up(e.tfinger.fingerId, x, y);
++			break;
++		}
++#endif
+ 		case SDL_MOUSEWHEEL:
+ 			if (e.wheel.windowID != gfx.window_id)
+ 				break;
+@@ -388,6 +431,9 @@ void handle_events(void)
+ 		}
+ 	}
+ 	controller_update_analog();
++#ifdef __ANDROID__
++	android_ui_poll();
++#endif
+ }
+ 
+ void vm_delay(int ms)
+diff --git a/src/main.c b/src/main.c
+index 5dbd6f785cc39cb988c5c1325c66936d478e69bd..1f3dcf7cd83b1e0102c8f87383a5ca753e03004d 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -54,6 +54,7 @@ struct config config = {
+ 	.font_face = -1,
+ 	.transition_speed = 1.0,
+ 	.msg_skip_delay = DEFAULT_MSG_SKIP_DELAY,
++	.virtual_pad = true,
+ 	.volume.music = -1,
+ 	.volume.se = -1,
+ 	.volume.effect = -1,
+@@ -230,6 +231,10 @@ static int cfg_handler(void *user, const char *section, const char *name, const
+ 		config->no_warp_mouse = !!atoi(value);
+ 	} else if (MATCH("AI5SDL2", "MAPNOWALLSLIDE")) {
+ 		config->map_no_wallslide = !!atoi(value);
++	} else if (MATCH("AI5SDL2", "VIRTUALPAD")) {
++		config->virtual_pad = !!atoi(value);
++	} else if (MATCH("AI5SDL2", "VIRTUALPADKEYS")) {
++		config->virtual_pad_keys = strdup(value);
+ 	} else if (MATCH("CONTROLLER", "ENABLED")) {
+ 		config->controller.enabled = !!atoi(value);
+ 	} else if (MATCH("CONTROLLER", "DEADZONE")) {

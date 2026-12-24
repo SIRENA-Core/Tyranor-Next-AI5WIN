@@ -1,5 +1,8 @@
 package com.tyranor.next.ai5;
 
+import android.content.Intent;
+import android.util.Log;
+
 import org.libsdl.app.SDLActivity;
 
 import java.util.ArrayList;
@@ -49,5 +52,20 @@ public class Ai5Activity extends SDLActivity {
             args.add(gameDir);
         }
         return args.toArray(new String[0]);
+    }
+
+    /**
+     * 供引擎 restart() 经 JNI 调用（补丁 0003）：以原启动参数重新拉起游戏窗口并退出当前进程。
+     * Android 上 execv 不可用，臭作（shuusaku）的「Restart」菜单依赖此方法。
+     */
+    public void relaunchGame() {
+        Log.i("TyranorAI5", "relaunchGame");
+        Intent relaunch = new Intent(this, Ai5LaunchActivity.class);
+        relaunch.setAction(Ai5LaunchActivity.ACTION_LAUNCH_AI5);
+        relaunch.putExtras(getIntent());
+        relaunch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        startActivity(relaunch);
+        finish();
+        android.os.Process.killProcess(android.os.Process.myPid());
     }
 }

@@ -19,6 +19,8 @@
 - **唯一外部入口**：`Ai5LaunchActivity`（`com.tyranor.next.action.LAUNCH_AI5`，`exported="true"`，`launchMode="singleTask"`），读取 `GAME_DIR`（游戏目录绝对路径，必填）、`GAME`（可选 `--game` 引擎 id）、`ARGS`（可选附加参数，空白分隔）。
 - **游戏运行窗口**：`Ai5Activity`（`exported="false"`，`process=":game"`），继承 `org.libsdl.app.SDLActivity`，按顺序加载 `SDL2`、`SDL2_ttf`、`SDL2_mixer`、`main`，并把上述参数作为 `argv[1..]` 传给 `SDL_main`（`ai5-sdl2` 的 `main` 支持直接传游戏目录并 `chdir`）。
 - **存储**：推荐把游戏放入 `Android/data/com.tyranor.next.ai5/files/games/<name>/`（应用私有外部目录，无需任何权限）；使用 `/sdcard` 其他路径需授予「所有文件访问」权限（`MANAGE_EXTERNAL_STORAGE`）。存档与截图写在游戏目录（cwd）内。
+- **触摸与虚拟按键**（补丁 0002/0004）：SDL 的触摸合成鼠标事件被接管——**轻点**=左键（`ACTIVATE`）、**长按 450ms**=右键（`CANCEL`）、拖动只移动指针；右下角绘制半透明虚拟按键条，按下即触发、抬起释放（支持按住 Ctrl/Shift 持续快进，滑出按钮即松开；按游戏默认：YU-NO 等 `CANCEL,CTRL,SPACE`，遗作 `CANCEL,SPACE,S,L`，臭作 `CANCEL,SPACE,F1,MENU`），可在 `AI5SDL2.INI` 用 `[AI5SDL2] VIRTUALPAD=0` 关闭、`VIRTUALPADKEYS=...` 自定义（逗号分隔：`CANCEL/SPACE/CTRL/SHIFT/L/S/TAB/...`、SDL 键名如 `F1`、特殊 `MENU`=中键点击）。
+- **Restart**（补丁 0003）：Android 上 `execv` 无效，`restart()` 改为经 JNI 调用 `Ai5Activity.relaunchGame()` 重启游戏进程（臭作菜单使用）。
 - **构建产物**：`libmain.so` 由 `tools/ai5/build-apk.py` 在仓库外用 Meson 交叉编译上游 + 补丁得到，内嵌字体；`libSDL2.so` 等依赖由 `build-deps.py` 按锁定版本从源码用 NDK 交叉编译。
 
 ## 构建

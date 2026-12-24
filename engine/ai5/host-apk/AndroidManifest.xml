@@ -20,7 +20,7 @@
         android:extractNativeLibs="true"
         android:hardwareAccelerated="true"
         android:requestLegacyExternalStorage="true"
-        android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+        android:theme="@style/AppTheme">
 
         <!-- 唯一外部入口：由 Tyranor-Next 显式拉起（无 LAUNCHER） -->
         <activity

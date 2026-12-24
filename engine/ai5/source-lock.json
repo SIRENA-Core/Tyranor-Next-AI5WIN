@@ -19,6 +19,18 @@
       {
         "file": "0001-tyn-add-Android-build-support.patch",
         "sha256": "e8e9c479644a65e7be4db6eda9dd3a35759186127083b06cabd0723ac12bbdcf"
+      },
+      {
+        "file": "0002-tyn-add-Android-touch-input-and-virtual-pad.patch",
+        "sha256": "bf25b69d3dd38c44127c884c6a36f487bc5b5e65ad925559131cbdaaff29b8bb"
+      },
+      {
+        "file": "0003-tyn-support-Android-restart-via-host-activity-relaun.patch",
+        "sha256": "1a037e84f6239aab3490313f16ddfaaa290fa8c561505bc3c46ca630209d8049"
+      },
+      {
+        "file": "0004-tyn-fix-Android-touch-coordinates-and-virtual-pad-re.patch",
+        "sha256": "e0e5a37563f9141b1bd07c8548134927d6d6a75d441da6e595d68aeaf3ff0558"
       }
     ]
   },
@@ -29,8 +41,8 @@
     "launchAction": "com.tyranor.next.action.LAUNCH_AI5",
     "minSdk": 24,
     "targetSdk": 36,
-    "versionCode": 1,
-    "versionName": "0.1.0"
+    "versionCode": 2,
+    "versionName": "0.1.1"
   },
   "android": {
     "abis": [

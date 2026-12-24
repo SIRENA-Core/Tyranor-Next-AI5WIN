@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Weiss-UltimateSavior <weiss450006@gmail.com>
+Date: Thu, 24 Dec 2026 21:02:23 +0800
+Subject: [PATCH] tyn: support Android restart via host activity relaunch
+
+
+diff --git a/include/android_ui.h b/include/android_ui.h
+index dd6d72ee7900b45900446ede7d28f9e804e5721b..585e0256a910465fee64be9d5c3ccd084131bdd4 100644
+--- a/include/android_ui.h
++++ b/include/android_ui.h
+@@ -25,5 +25,6 @@ void android_ui_touch_down(SDL_FingerID finger, float x, float y);
+ void android_ui_touch_motion(SDL_FingerID finger, float x, float y);
+ void android_ui_touch_up(SDL_FingerID finger, float x, float y);
+ void android_ui_poll(void);
++void android_ui_restart(void);
+ 
+ #endif // AI5_ANDROID_UI_H
+diff --git a/src/android_ui.c b/src/android_ui.c
+index 2d0bcca7704201a0fee1841a5d02c82a131727a6..b1204d4686aaa6e7c8e3c456fdc5de1de292e434 100644
+--- a/src/android_ui.c
++++ b/src/android_ui.c
+@@ -428,8 +428,7 @@ void android_ui_draw(void)
+ {
+ 	android_ui_poll();
+ 	if (!config.virtual_pad || nr_pad_buttons <= 0 || !gfx.renderer)
+-		return;
+-	ensure_label_textures();
++		return;	ensure_label_textures();
+ 	ensure_layout((int)gfx_view.w, (int)gfx_view.h);
+ 	SDL_BlendMode prev_blend;
+ 	SDL_GetRenderDrawBlendMode(gfx.renderer, &prev_blend);
+@@ -464,3 +463,32 @@ void android_ui_draw(void)
+ 	}
+ 	SDL_SetRenderDrawBlendMode(gfx.renderer, prev_blend);
+ }
++
++/*
++ * 请求宿主 Activity 重新拉起游戏进程（替代 Android 上无效的 execv）。
++ * Ai5Activity 需提供 public void relaunchGame()。
++ */
++void android_ui_restart(void)
++{
++	JNIEnv *env = (JNIEnv *)SDL_AndroidGetJNIEnv();
++	jobject activity = (jobject)SDL_AndroidGetActivity();
++	if (!env || !activity) {
++		WARNING("Failed to get Android JNI environment/activity");
++		return;
++	}
++	jclass cls = (*env)->GetObjectClass(env, activity);
++	if (!cls)
++		return;
++	jmethodID mid = (*env)->GetMethodID(env, cls, "relaunchGame", "()V");
++	if (mid) {
++		(*env)->CallVoidMethod(env, activity, mid);
++		if ((*env)->ExceptionCheck(env))
++			(*env)->ExceptionClear(env);
++	} else {
++		if ((*env)->ExceptionCheck(env))
++			(*env)->ExceptionClear(env);
++		WARNING("Host activity does not implement relaunchGame()");
++	}
++	(*env)->DeleteLocalRef(env, cls);
++	(*env)->DeleteLocalRef(env, activity);
++}
+diff --git a/src/main.c b/src/main.c
+index 1f3dcf7cd83b1e0102c8f87383a5ca753e03004d..a2f8cc141f7b233a4a4e7931e927515047ba55ca 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -41,6 +41,9 @@
+ #include "input.h"
+ #include "memory.h"
+ #include "vm.h"
++#ifdef __ANDROID__
++#include "android_ui.h"
++#endif
+ 
+ #include "../version.h"
+ 
+@@ -485,9 +488,13 @@ static char saved_cwd[PATH_MAX];
+ 
+ void restart(void)
+ {
++#ifdef __ANDROID__
++	android_ui_restart();
++#else
+ 	if (saved_cwd[0] && chdir(saved_cwd))
+ 		ERROR("chdir(\"%s\"): %s", saved_cwd, strerror(errno));
+ 	execv(saved_argv[0], saved_argv);
++#endif
+ }
+ 
+ int main(int argc, char *argv[])
