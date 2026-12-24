@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Weiss-UltimateSavior <weiss450006@gmail.com>
+Date: Thu, 24 Dec 2026 22:07:45 +0800
+Subject: [PATCH] tyn: add collapsible virtual pad toggle
+
+
+diff --git a/src/android_ui.c b/src/android_ui.c
+index bf6962303d27c87f8ed9f9fee621f12ded8aa15d..a2bb2fef52b4e1ba1d472f6f577ddea856ffd504 100644
+--- a/src/android_ui.c
++++ b/src/android_ui.c
+@@ -80,6 +80,12 @@ static SDL_Rect pad_rects[PAD_MAX_BUTTONS];
+ static TTF_Font *pad_font;
+ static bool pad_font_tried;
+ 
++// 虚拟按键条右侧的收起/展开图标
++#define PAD_TOGGLE_INDEX (-2)
++static bool pad_collapsed;
++static SDL_Rect pad_toggle_rect;
++static SDL_Texture *toggle_tex[2]; // [0] 收起状态显示 "<"，[1] 展开状态显示 ">"
++
+ enum touch_state {
+ 	TOUCH_IDLE,
+ 	TOUCH_PENDING,
+@@ -238,7 +244,17 @@ void android_ui_init(void)
+ 
+ static void ensure_layout(int view_w, int view_h)
+ {
+-	int total = 0;
++	int y = view_h - PAD_MARGIN - PAD_BUTTON_HEIGHT;
++	int toggle_w = PAD_BUTTON_HEIGHT;
++	if (pad_collapsed) {
++		for (int i = 0; i < nr_pad_buttons; i++)
++			pad_rects[i] = (SDL_Rect){ 0, 0, 0, 0 };
++		pad_toggle_rect = (SDL_Rect){
++			view_w - PAD_MARGIN - toggle_w, y, toggle_w, PAD_BUTTON_HEIGHT
++		};
++		return;
++	}
++	int total = toggle_w;
+ 	for (int i = 0; i < nr_pad_buttons; i++) {
+ 		int w = pad_buttons[i].label_w + 18;
+ 		if (w < 40)
+@@ -247,15 +263,15 @@ static void ensure_layout(int view_w, int view_h)
+ 		pad_rects[i].h = PAD_BUTTON_HEIGHT;
+ 		total += w;
+ 	}
+-	if (nr_pad_buttons > 1)
+-		total += PAD_BUTTON_SPACING * (nr_pad_buttons - 1);
++	if (nr_pad_buttons > 0)
++		total += PAD_BUTTON_SPACING * nr_pad_buttons; // 按钮间 + 与收起钮之间
+ 	int x = view_w - PAD_MARGIN - total;
+-	int y = view_h - PAD_MARGIN - PAD_BUTTON_HEIGHT;
+ 	for (int i = 0; i < nr_pad_buttons; i++) {
+ 		pad_rects[i].x = x;
+ 		pad_rects[i].y = y;
+ 		x += pad_rects[i].w + PAD_BUTTON_SPACING;
+ 	}
++	pad_toggle_rect = (SDL_Rect){ x, y, toggle_w, PAD_BUTTON_HEIGHT };
+ }
+ 
+ static int hit_button(float x, float y)
+@@ -263,6 +279,11 @@ static int hit_button(float x, float y)
+ 	if (!config.virtual_pad || nr_pad_buttons <= 0)
+ 		return -1;
+ 	ensure_layout((int)gfx_view.w, (int)gfx_view.h);
++	const SDL_Rect *t = &pad_toggle_rect;
++	if (x >= t->x && x < t->x + t->w && y >= t->y && y < t->y + t->h)
++		return PAD_TOGGLE_INDEX;
++	if (pad_collapsed)
++		return -1;
+ 	for (int i = 0; i < nr_pad_buttons; i++) {
+ 		const SDL_Rect *r = &pad_rects[i];
+ 		if (x >= r->x && x < r->x + r->w && y >= r->y && y < r->y + r->h)
+@@ -369,11 +390,12 @@ void android_ui_touch_down(SDL_FingerID finger, float x, float y)
+ 	touch.button_pressed = false;
+ 	if (config.virtual_pad && nr_pad_buttons > 0) {
+ 		int hit = hit_button(x, y);
+-		if (hit >= 0) {
++		if (hit >= 0 || hit == PAD_TOGGLE_INDEX) {
+ 			touch.state = TOUCH_BUTTON;
+ 			touch.button = hit;
+ 			touch.button_pressed = true;
+-			button_press(&pad_buttons[hit]);
++			if (hit >= 0)
++				button_press(&pad_buttons[hit]);
+ 			gfx_screen_dirty();
+ 			return;
+ 		}
+@@ -394,10 +416,12 @@ void android_ui_touch_motion(SDL_FingerID finger, float x, float y)
+ 		bool pressed = hit_button(x, y) == touch.button;
+ 		if (pressed != touch.button_pressed) {
+ 			touch.button_pressed = pressed;
+-			if (pressed)
+-				button_press(&pad_buttons[touch.button]);
+-			else
+-				button_release(&pad_buttons[touch.button]);
++			if (touch.button >= 0) {
++				if (pressed)
++					button_press(&pad_buttons[touch.button]);
++				else
++					button_release(&pad_buttons[touch.button]);
++			}
+ 			gfx_screen_dirty();
+ 		}
+ 		break;
+@@ -420,8 +444,14 @@ void android_ui_touch_up(SDL_FingerID finger, float x, float y)
+ 	touch.button_pressed = false;
+ 	switch (state) {
+ 	case TOUCH_BUTTON:
+-		if (pressed && button >= 0)
+-			button_release(&pad_buttons[button]);
++		if (pressed) {
++			if (button == PAD_TOGGLE_INDEX) {
++				// 点收起/展开图标：切换虚拟按键条显隐
++				pad_collapsed = !pad_collapsed;
++			} else if (button >= 0) {
++				button_release(&pad_buttons[button]);
++			}
++		}
+ 		gfx_screen_dirty();
+ 		break;
+ 	case TOUCH_PENDING:
+@@ -575,6 +605,50 @@ void android_ui_overlay_update(struct android_overlay *o)
+ 	gfx_screen_dirty();
+ }
+ 
++static void ensure_toggle_textures(void)
++{
++	if (!pad_font || !gfx.renderer)
++		return;
++	static const char *labels[2] = { "<", ">" };
++	for (int i = 0; i < 2; i++) {
++		if (toggle_tex[i])
++			continue;
++		SDL_Color white = { 255, 255, 255, 255 };
++		SDL_Surface *s = TTF_RenderUTF8_Blended(pad_font, labels[i], white);
++		if (!s)
++			continue;
++		toggle_tex[i] = SDL_CreateTextureFromSurface(gfx.renderer, s);
++		SDL_FreeSurface(s);
++	}
++}
++
++static void draw_pad_box(const SDL_Rect *r, SDL_Texture *tex, bool pressed)
++{
++	SDL_SetRenderDrawColor(gfx.renderer, 16, 16, 16, pressed ? 150 : 80);
++	SDL_RenderFillRect(gfx.renderer, r);
++	SDL_SetRenderDrawColor(gfx.renderer, 255, 255, 255, pressed ? 230 : 130);
++	SDL_RenderDrawRect(gfx.renderer, r);
++	if (!tex)
++		return;
++	int tw, th;
++	SDL_QueryTexture(tex, NULL, NULL, &tw, &th);
++	float scale = 1.0f;
++	if (tw > r->w - 8)
++		scale = (float)(r->w - 8) / (float)tw;
++	if (th > r->h - 8) {
++		float s = (float)(r->h - 8) / (float)th;
++		if (s < scale)
++			scale = s;
++	}
++	SDL_Rect dst = {
++		r->x + (r->w - (int)(tw * scale)) / 2,
++		r->y + (r->h - (int)(th * scale)) / 2,
++		(int)(tw * scale),
++		(int)(th * scale)
++	};
++	SDL_RenderCopy(gfx.renderer, tex, NULL, &dst);
++}
++
+ void android_ui_draw(void)
+ {
+ 	android_ui_poll();
+@@ -591,6 +665,7 @@ void android_ui_draw(void)
+ 	if (!config.virtual_pad || nr_pad_buttons <= 0)
+ 		return;
+ 	ensure_label_textures();
++	ensure_toggle_textures();
+ 	ensure_layout((int)gfx_view.w, (int)gfx_view.h);
+ 	// 保存并恢复绘制状态：否则残留的白色会污染下一帧 SDL_RenderClear 的清屏色（画面外白边）
+ 	Uint8 prev_r, prev_g, prev_b, prev_a;
+@@ -598,34 +673,16 @@ void android_ui_draw(void)
+ 	SDL_BlendMode prev_blend;
+ 	SDL_GetRenderDrawBlendMode(gfx.renderer, &prev_blend);
+ 	SDL_SetRenderDrawBlendMode(gfx.renderer, SDL_BLENDMODE_BLEND);
+-	for (int i = 0; i < nr_pad_buttons; i++) {
+-		struct pad_button *b = &pad_buttons[i];
+-		const SDL_Rect *r = &pad_rects[i];
+-		bool pressed = touch.state == TOUCH_BUTTON && touch.button == i && touch.button_pressed;
+-		SDL_SetRenderDrawColor(gfx.renderer, 16, 16, 16, pressed ? 150 : 80);
+-		SDL_RenderFillRect(gfx.renderer, r);
+-		SDL_SetRenderDrawColor(gfx.renderer, 255, 255, 255, pressed ? 230 : 130);
+-		SDL_RenderDrawRect(gfx.renderer, r);
+-		if (!b->label_tex)
+-			continue;
+-		int tw, th;
+-		SDL_QueryTexture(b->label_tex, NULL, NULL, &tw, &th);
+-		float scale = 1.0f;
+-		if (tw > r->w - 8)
+-			scale = (float)(r->w - 8) / (float)tw;
+-		if (th > r->h - 8) {
+-			float s = (float)(r->h - 8) / (float)th;
+-			if (s < scale)
+-				scale = s;
++	if (!pad_collapsed) {
++		for (int i = 0; i < nr_pad_buttons; i++) {
++			struct pad_button *b = &pad_buttons[i];
++			bool pressed = touch.state == TOUCH_BUTTON && touch.button == i && touch.button_pressed;
++			draw_pad_box(&pad_rects[i], b->label_tex, pressed);
+ 		}
+-		SDL_Rect dst = {
+-			r->x + (r->w - (int)(tw * scale)) / 2,
+-			r->y + (r->h - (int)(th * scale)) / 2,
+-			(int)(tw * scale),
+-			(int)(th * scale)
+-		};
+-		SDL_RenderCopy(gfx.renderer, b->label_tex, NULL, &dst);
+ 	}
++	bool toggle_pressed = touch.state == TOUCH_BUTTON
++		&& touch.button == PAD_TOGGLE_INDEX && touch.button_pressed;
++	draw_pad_box(&pad_toggle_rect, toggle_tex[pad_collapsed ? 0 : 1], toggle_pressed);
+ 	SDL_SetRenderDrawColor(gfx.renderer, prev_r, prev_g, prev_b, prev_a);
+ 	SDL_SetRenderDrawBlendMode(gfx.renderer, prev_blend);
+ }
