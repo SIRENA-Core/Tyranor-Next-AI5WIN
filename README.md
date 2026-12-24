@@ -1,0 +1,60 @@
+# Tyranor-Next-AI5WIN
+
+专为 `Tyranor-Next` 提供 AI5WIN（elf AI5 引擎，上游 [`nunuhara/ai5-sdl2`](https://github.com/nunuhara/ai5-sdl2)）Android 外置宿主 APK 的包装仓库。
+
+本仓库**不复制上游源码、不搬运上游历史**：上游通过 [`engine/ai5/source-lock.json`](engine/ai5/source-lock.json) 锁定 commit 与递归 submodule（`libai5` → `nulib`），所有 Android 适配以 [`engine/ai5/patches/`](engine/ai5/patches/) 下的 `git format-patch` 补丁系列维护，可随时执行同步脚本追上游 `master`。
+
+## 仓库结构
+
+| 路径 | 作用 |
+| --- | --- |
+| `engine/ai5/source-lock.json` | 锁定上游仓库/分支/commit/tag、submodule commit、补丁 SHA-256、宿主配置（包名/入口/SDK/版本号）、Android 配置（ABI/NDK/build-tools）与依赖版本 |
+| `engine/ai5/patches/` | 叠在锁定上游之上的 Android 构建/运行时补丁系列（`series` + `NNNN-tyn-*.patch`） |
+| `engine/ai5/host-apk/` | 宿主契约：`AndroidManifest.xml`、`Ai5LaunchActivity`/`Ai5Activity` 与 SDL2 Android 模板 Java 层（`org.libsdl.app`） |
+| `tools/ai5/` | 同步、校验、导出、依赖交叉构建与 APK 构建脚本 |
+| `.github/workflows/` | 校验 CI、上游同步 PR CI、Release 构建 CI |
+
+## 宿主契约
+
+- **唯一外部入口**：`Ai5LaunchActivity`（`com.tyranor.next.action.LAUNCH_AI5`，`exported="true"`，`launchMode="singleTask"`），读取 `GAME_DIR`（游戏目录绝对路径，必填）、`GAME`（可选 `--game` 引擎 id）、`ARGS`（可选附加参数，空白分隔）。
+- **游戏运行窗口**：`Ai5Activity`（`exported="false"`，`process=":game"`），继承 `org.libsdl.app.SDLActivity`，按顺序加载 `SDL2`、`SDL2_ttf`、`SDL2_mixer`、`main`，并把上述参数作为 `argv[1..]` 传给 `SDL_main`（`ai5-sdl2` 的 `main` 支持直接传游戏目录并 `chdir`）。
+- **存储**：推荐把游戏放入 `Android/data/com.tyranor.next.ai5/files/games/<name>/`（应用私有外部目录，无需任何权限）；使用 `/sdcard` 其他路径需授予「所有文件访问」权限（`MANAGE_EXTERNAL_STORAGE`）。存档与截图写在游戏目录（cwd）内。
+- **构建产物**：`libmain.so` 由 `tools/ai5/build-apk.py` 在仓库外用 Meson 交叉编译上游 + 补丁得到，内嵌字体；`libSDL2.so` 等依赖由 `build-deps.py` 按锁定版本从源码用 NDK 交叉编译。
+
+## 构建
+
+前置：Python 3.9+、`meson`、`ninja`、`pkg-config`、`xxd`、JDK 17、Android SDK（含 build-tools 与 NDK，版本见 `source-lock.json` 的 `android` 段）、网络（首次下载依赖 tarball，之后离线缓存）。
+
+```bash
+# 1. 在仓库外准备上游工作区并检出锁定提交（首次）
+git -c core.autocrlf=false clone --recurse-submodules https://github.com/nunuhara/ai5-sdl2.git ../ai5-sdl2-src
+git -C ../ai5-sdl2-src checkout --detach "$(python3 -c "import json;print(json.load(open('engine/ai5/source-lock.json'))['upstream']['commit'])")"
+git -C ../ai5-sdl2-src submodule update --init --recursive --force
+
+# 2. 全链路构建（依赖交叉编译 + Meson + APK 打包签名，全部输出到仓库外）
+python3 tools/ai5/build-apk.py --dev --source ../ai5-sdl2-src --build-root ../Tyranor-Next-AI5WIN-build
+# 产物：<build-root>/out/ai5-host-<version>.apk（--output-apk 可另存）
+
+# 3. 单独验证
+python3 tools/ai5/verify-upstream.py --series-only
+python3 tools/ai5/verify-upstream.py --source ../ai5-sdl2-src --patched
+```
+
+正式发布签名：`--keystore <path> --store-pass <pwd> --key-alias <alias> --key-pass <pwd>`（不传 `--dev`）。
+
+## 维护与上游同步
+
+```bash
+# 同步上游新提交：fetch → 检出 → 重放补丁队列（冲突即失败并回滚）→ 更新 source-lock.json
+python3 tools/ai5/sync-upstream.py --source ../ai5-sdl2-src
+# 如需发版号更新：追加 --release-tag v0.2.0（versionName 更新且 versionCode 自动 +1）
+
+# 修改 Android 适配：在外部工作区基于锁定提交建补丁分支，逐 commit 提交（标题 ASCII，以 tyn: 开头）
+python3 tools/ai5/export-patches.py --source ../ai5-sdl2-src --branch tyn
+```
+
+详细规范见 [AGENTS.md](AGENTS.md)、[engine/ai5/patches/README.md](engine/ai5/patches/README.md)。
+
+## 许可
+
+自有代码与补丁：GPL-2.0-or-later（见 [LICENSE](LICENSE)）；上游与第三方组件声明见 [NOTICE.md](NOTICE.md)。

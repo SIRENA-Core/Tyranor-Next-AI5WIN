@@ -1,0 +1,21 @@
+# Tyranor-Next AI5WIN 宿主叠加层（host-apk）
+
+本目录包含 `Tyranor-Next` 与 `ai5-sdl2`（SDL2 Android 宿主）之间的契约与 Android 启动层，由 `tools/ai5/build-apk.py` 用 Android SDK 工具链（`javac` + `d8` + `aapt2` + `apksigner`）直接编译打包，不依赖 Gradle。
+
+- `AndroidManifest.xml`：
+  - 无桌面图标（禁止 `LAUNCHER` / `LEANBACK_LAUNCHER` / `MAIN`）；唯一外部入口为 `Ai5LaunchActivity`（`exported="true"`，`launchMode="singleTask"`，`com.tyranor.next.action.LAUNCH_AI5`）；
+  - 游戏窗口 `Ai5Activity` 保持 `exported="false"`、`process=":game"`、横屏；
+  - 声明 `MANAGE_EXTERNAL_STORAGE`（访问 `/sdcard` 任意目录时需要；应用私有外部目录无需权限）。
+- `src/main/java/com/tyranor/next/ai5/`：
+  - `Ai5LaunchActivity.java`：校验 `GAME_DIR`（绝对路径、拒绝 `.`/`..`/控制字符、必须为存在目录）后拉起 `Ai5Activity`；
+  - `Ai5Activity.java`：继承 `org.libsdl.app.SDLActivity`，按序加载 `SDL2`、`SDL2_ttf`、`SDL2_mixer`、`main`（`libmain.so` 由上游 + 补丁用 Meson 交叉编译），`getArguments()` 输出 `[--game <id>] [ARGS...] <GAME_DIR>`；覆写 `setOrientationBis` 固定横屏（`SENSOR_LANDSCAPE`，避免 SDL 的 `FULL_USER` 跟随传感器竖屏）。
+- `src/main/java/org/libsdl/app/`：SDL2 2.32.10 `android-project` 模板 Java 源（zlib 许可，见根目录 `NOTICE.md`），未做修改。
+- `res/values/strings.xml`：应用名 `AI5WIN`。
+
+## 调用示例
+
+```bash
+adb shell am start -n com.tyranor.next.ai5/com.tyranor.next.ai5.Ai5LaunchActivity \
+  --es GAME_DIR /sdcard/Android/data/com.tyranor.next.ai5/files/games/yuno \
+  --es GAME yuno
+```

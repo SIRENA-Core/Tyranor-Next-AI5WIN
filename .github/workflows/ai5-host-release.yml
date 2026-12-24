@@ -1,0 +1,126 @@
+name: Build AI5 Host APK
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "发布标签（如 v0.1.0；填写后同步上游、回写 main 并正式发布 Release，留空仅做构建校验）"
+        required: false
+        default: ""
+        type: string
+      target_commit:
+        description: "可选：指定同步的 ai5-sdl2 提交或标签（留空默认同步上游 master 最新提交）"
+        required: false
+        default: ""
+        type: string
+      use_dev_signing:
+        description: "无正式签名证书时使用临时调试密钥（仅在未填 release_tag 的测试构建生效）"
+        required: false
+        default: "true"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: 检出宿主仓库
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 安装构建工具（meson / ninja / pkg-config / xxd）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build pkg-config xxd
+
+      - name: 同步 ai5-sdl2 上游更新并刷新版本号
+        id: sync
+        run: |
+          ARGS=(--source "${{ runner.temp }}/ai5-src" --github-output "$GITHUB_OUTPUT")
+          if [ -n "${{ inputs.target_commit }}" ]; then
+            ARGS+=(--target-commit "${{ inputs.target_commit }}")
+          fi
+          if [ -n "${{ inputs.release_tag }}" ]; then
+            ARGS+=(--release-tag "${{ inputs.release_tag }}")
+          fi
+          python3 tools/ai5/sync-upstream.py "${ARGS[@]}"
+
+      - name: 静态校验补丁系列、锁文件与宿主 Manifest
+        run: |
+          python3 tools/ai5/verify-upstream.py --series-only
+          python3 tools/ai5/test-patch-series.py
+          python3 tools/ai5/test-upstream-integrity.py
+          python3 tools/ai5/check-host-manifest.py
+          python3 tools/ai5/verify-upstream.py --source "${{ runner.temp }}/ai5-src" --patched
+
+      - name: 准备正式签名证书（可选）
+        if: ${{ inputs.release_tag != '' && inputs.use_dev_signing != 'true' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.AI5_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "缺少 AI5_KEYSTORE_BASE64 密钥，无法进行正式签名" >&2
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/ai5-release.keystore"
+
+      - name: 构建 APK（开发调试签名）
+        if: ${{ inputs.release_tag == '' || inputs.use_dev_signing == 'true' }}
+        run: |
+          python3 tools/ai5/build-apk.py --dev \
+            --source "${{ runner.temp }}/ai5-src" \
+            --build-root "${{ runner.temp }}/ai5-build" \
+            --skip-apply-patches \
+            --abis arm64-v8a,x86_64
+
+      - name: 构建 APK（正式 Release 签名）
+        if: ${{ inputs.release_tag != '' && inputs.use_dev_signing != 'true' }}
+        env:
+          STORE_PASS: ${{ secrets.AI5_STORE_PASS }}
+          KEY_ALIAS: ${{ secrets.AI5_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.AI5_KEY_PASS }}
+        run: |
+          python3 tools/ai5/build-apk.py \
+            --source "${{ runner.temp }}/ai5-src" \
+            --build-root "${{ runner.temp }}/ai5-build" \
+            --skip-apply-patches \
+            --abis arm64-v8a,x86_64 \
+            --keystore "$RUNNER_TEMP/ai5-release.keystore" \
+            --store-pass "$STORE_PASS" \
+            --key-alias "$KEY_ALIAS" \
+            --key-pass "$KEY_PASS"
+
+      - name: 回写锁文件到 main（发版时）
+        if: ${{ inputs.release_tag != '' && steps.sync.outputs.changed == 'true' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add engine/ai5/source-lock.json
+          git commit -m "chore: 同步 ai5-sdl2 上游至 ${{ steps.sync.outputs.new_tag || steps.sync.outputs.new_commit }}"
+          git push origin HEAD:main
+
+      - name: 发布 GitHub Release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ inputs.release_tag }}" \
+            "${{ runner.temp }}/ai5-build/out/"*.apk \
+            --title "${{ inputs.release_tag }}" \
+            --notes "AI5WIN 外置宿主 APK（上游 ai5-sdl2 ${{ steps.sync.outputs.new_commit }} / ${{ steps.sync.outputs.new_tag }}）" \
+            --latest

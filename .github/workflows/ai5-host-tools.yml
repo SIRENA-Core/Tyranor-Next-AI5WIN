@@ -1,0 +1,65 @@
+name: AI5 Host Tools CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-tools-and-patches:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: 检出宿主仓库
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: 安装构建工具（meson / ninja / pkg-config / xxd）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y meson ninja-build pkg-config xxd
+
+      - name: 静态校验补丁系列、锁文件与宿主 Manifest
+        run: |
+          python3 tools/ai5/verify-upstream.py --series-only
+          python3 tools/ai5/test-patch-series.py
+          python3 tools/ai5/test-upstream-integrity.py
+          python3 tools/ai5/check-host-manifest.py
+
+      - name: 检出锁定上游与递归 submodule 并应用补丁系列
+        run: |
+          REPO_URL=$(jq -r '.upstream.repo' engine/ai5/source-lock.json)
+          COMMIT_SHA=$(jq -r '.upstream.commit' engine/ai5/source-lock.json)
+          git -c core.autocrlf=false clone --recurse-submodules "$REPO_URL" "$RUNNER_TEMP/ai5-src"
+          git -C "$RUNNER_TEMP/ai5-src" checkout --detach "$COMMIT_SHA"
+          git -C "$RUNNER_TEMP/ai5-src" submodule update --init --recursive --force
+          python3 tools/ai5/verify-upstream.py --source "$RUNNER_TEMP/ai5-src"
+          python3 tools/ai5/apply-patches.py --source "$RUNNER_TEMP/ai5-src"
+          python3 tools/ai5/verify-upstream.py --source "$RUNNER_TEMP/ai5-src" --patched
+
+      - name: 全链路构建（依赖交叉编译 + libmain.so + 宿主 APK）
+        run: |
+          python3 tools/ai5/build-apk.py --dev \
+            --source "$RUNNER_TEMP/ai5-src" \
+            --build-root "$RUNNER_TEMP/ai5-build" \
+            --abis arm64-v8a,x86_64
+
+      - name: 上传 APK 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai5-host-apk
+          path: ${{ runner.temp }}/ai5-build/out/*.apk

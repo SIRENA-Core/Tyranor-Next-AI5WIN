@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Weiss-UltimateSavior <weiss450006@gmail.com>
+Date: Thu, 24 Dec 2026 20:34:35 +0800
+Subject: [PATCH] tyn: add Android build support
+
+
+diff --git a/meson.build b/meson.build
+index 873dd1043ddbf898a8eed596742e9295d68f1e91..b929dbdc849344316bcba594d25403235915c379 100644
+--- a/meson.build
++++ b/meson.build
+@@ -6,11 +6,14 @@ static_libs = false
+ static_link_args = []
+ embed_fonts = false
+ no_embed_noto = false
++is_android = host_machine.system() == 'android'
+ if host_machine.system() == 'windows'
+   static_libs = true
+   static_link_args = ['-static', '-lstdc++']
+   embed_fonts = true
+   no_embed_noto = true
++elif is_android
++  embed_fonts = true
+ endif
+ 
+ libm = meson.get_compiler('c').find_library('m', required: false)
+@@ -118,10 +121,19 @@ if get_option('buildtype').startswith('release')
+   winsys = 'windows'
+ endif
+ 
+-executable('ai5', sources,
+-  dependencies : deps,
+-  c_args : ['-Wno-unused-parameter'],
+-  link_args : static_link_args,
+-  include_directories : incdirs,
+-  win_subsystem : winsys,
+-  install : true)
++if is_android
++  shared_library('main', sources,
++    dependencies : deps,
++    c_args : ['-Wno-unused-parameter'],
++    link_args : ['-Wl,-soname,libmain.so', '-Wl,-z,max-page-size=16384'],
++    include_directories : incdirs,
++    install : false)
++else
++  executable('ai5', sources,
++    dependencies : deps,
++    c_args : ['-Wno-unused-parameter'],
++    link_args : static_link_args,
++    include_directories : incdirs,
++    win_subsystem : winsys,
++    install : true)
++endif

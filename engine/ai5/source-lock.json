@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "engine": "ai5",
+  "upstream": {
+    "repo": "https://github.com/nunuhara/ai5-sdl2.git",
+    "branch": "master",
+    "commit": "5530d045a24b7d53ef9c97626420a3bc595b0efd",
+    "tag": "1.5.0",
+    "license": "GPL-2.0-or-later",
+    "submodules": {
+      "subprojects/libai5": "9b490c3d311ff9f8c61a9ccca9a5fd419bfd926a",
+      "subprojects/libai5/nulib": "e007d00c8ca8cca402c64e99e8deb1259fadb1a3"
+    }
+  },
+  "patches": {
+    "dir": "engine/ai5/patches",
+    "seriesFile": "engine/ai5/patches/series",
+    "series": [
+      {
+        "file": "0001-tyn-add-Android-build-support.patch",
+        "sha256": "e8e9c479644a65e7be4db6eda9dd3a35759186127083b06cabd0723ac12bbdcf"
+      }
+    ]
+  },
+  "host": {
+    "packageName": "com.tyranor.next.ai5",
+    "launchActivity": "com.tyranor.next.ai5.Ai5LaunchActivity",
+    "runtimeActivity": "com.tyranor.next.ai5.Ai5Activity",
+    "launchAction": "com.tyranor.next.action.LAUNCH_AI5",
+    "minSdk": 24,
+    "targetSdk": 36,
+    "versionCode": 1,
+    "versionName": "0.1.0"
+  },
+  "android": {
+    "abis": [
+      "arm64-v8a",
+      "x86_64"
+    ],
+    "ndk": "28.0.13004108",
+    "buildTools": "36.1.0",
+    "pageSize": 16384
+  },
+  "deps": {
+    "sdl2": {
+      "version": "2.32.10",
+      "url": "https://github.com/libsdl-org/SDL/archive/refs/tags/release-2.32.10.tar.gz",
+      "sha256": "03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b"
+    },
+    "sdl2_ttf": {
+      "version": "2.24.0",
+      "url": "https://github.com/libsdl-org/SDL_ttf/archive/refs/tags/release-2.24.0.tar.gz",
+      "sha256": "2c45241a56203a59d66ec6b4eae9457e5675fc609376566a257391fd29d341a2"
+    },
+    "sdl2_mixer": {
+      "version": "2.8.2",
+      "url": "https://github.com/libsdl-org/SDL_mixer/archive/refs/tags/release-2.8.2.tar.gz",
+      "sha256": "bcd36dc5df23f2a8a89ea518a323dcdde0e296bdcd9b3427d933c21165ca42ce"
+    },
+    "freetype": {
+      "version": "2.14.3",
+      "url": "https://github.com/libsdl-org/freetype/archive/refs/tags/VER-2-14-3.tar.gz",
+      "sha256": "dc49de6b01a266eef4876a4dd34d9842c475d3e28ff2eff63bd2fb760ab56261"
+    },
+    "libpng": {
+      "version": "1.6.59",
+      "url": "https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.59.tar.gz",
+      "sha256": "2540302a1844ad2b2b501977abecfa850f265f97b78f065a712ab4074a89f5b5"
+    }
+  }
+}
