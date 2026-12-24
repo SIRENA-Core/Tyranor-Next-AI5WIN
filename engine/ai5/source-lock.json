@@ -31,6 +31,10 @@
       {
         "file": "0004-tyn-fix-Android-touch-coordinates-and-virtual-pad-re.patch",
         "sha256": "e0e5a37563f9141b1bd07c8548134927d6d6a75d441da6e595d68aeaf3ff0558"
+      },
+      {
+        "file": "0005-tyn-add-Android-single-window-overlay-for-auxiliary-.patch",
+        "sha256": "0e1b61ef7e23f9f349b48da3940593c8d1ba3d539e4b740de40a02555714bb9f"
       }
     ]
   },

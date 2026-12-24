@@ -1,0 +1,918 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Weiss-UltimateSavior <weiss450006@gmail.com>
+Date: Thu, 24 Dec 2026 21:49:17 +0800
+Subject: [PATCH] tyn: add Android single-window overlay for auxiliary windows
+
+
+diff --git a/include/android_ui.h b/include/android_ui.h
+index 585e0256a910465fee64be9d5c3ccd084131bdd4..ed07632864013d6c223d38d426ec387b182fc6cd 100644
+--- a/include/android_ui.h
++++ b/include/android_ui.h
+@@ -18,6 +18,16 @@
+ #define AI5_ANDROID_UI_H
+ 
+ #include <SDL.h>
++#include <stdbool.h>
++
++struct android_overlay {
++	SDL_Surface *surface;
++	SDL_Texture *texture;
++	SDL_Surface *rgba;
++	int x, y, w, h;
++	bool visible;
++	bool registered;
++};
+ 
+ void android_ui_init(void);
+ void android_ui_draw(void);
+@@ -27,4 +37,18 @@ void android_ui_touch_up(SDL_FingerID finger, float x, float y);
+ void android_ui_poll(void);
+ void android_ui_restart(void);
+ 
++// 单窗口叠加层：把辅助窗口（status/schedule/popup_menu）以主窗口逻辑坐标合成绘制
++void android_ui_overlay_register(struct android_overlay *o, SDL_Surface *surface,
++		int x, int y, int w, int h);
++void android_ui_overlay_unregister(struct android_overlay *o);
++void android_ui_overlay_show(struct android_overlay *o, bool visible);
++void android_ui_overlay_update(struct android_overlay *o);
++
++// 当前触摸/指针的逻辑坐标（与引擎 cursor_get_pos 同链路）
++void android_ui_pointer_logical(int *x, int *y);
++// 统一手指事件入口；返回 true 表示该事件被虚拟按键手势捕获
++bool android_ui_handle_finger_event(const SDL_Event *e);
++// 菜单模式：非虚拟按键的轻点/长按不再产生游戏输入（由弹出菜单自行处理）
++void android_ui_set_menu_mode(bool enabled);
++
+ #endif // AI5_ANDROID_UI_H
+diff --git a/src/android_ui.c b/src/android_ui.c
+index 9393ceef24babb822819ea50b54625f23b32c4ad..bf6962303d27c87f8ed9f9fee621f12ded8aa15d 100644
+--- a/src/android_ui.c
++++ b/src/android_ui.c
+@@ -97,6 +97,15 @@ static struct {
+ 	bool button_pressed;
+ } touch = { .state = TOUCH_IDLE, .button = -1 };
+ 
++#define MAX_OVERLAYS 8
++static struct android_overlay *overlays[MAX_OVERLAYS];
++static bool menu_mode;
++
++void android_ui_set_menu_mode(bool enabled)
++{
++	menu_mode = enabled;
++}
++
+ static const char *default_pad_keys(void)
+ {
+ 	switch (ai5_target_game) {
+@@ -337,6 +346,8 @@ static void button_release(const struct pad_button *b)
+ 
+ void android_ui_poll(void)
+ {
++	if (menu_mode)
++		return;
+ 	if (touch.state == TOUCH_PENDING && SDL_GetTicks() - touch.down_time >= LONG_PRESS_MS) {
+ 		touch.state = TOUCH_LONG_PRESSED;
+ 		press_input(INPUT_CANCEL);
+@@ -414,7 +425,7 @@ void android_ui_touch_up(SDL_FingerID finger, float x, float y)
+ 		gfx_screen_dirty();
+ 		break;
+ 	case TOUCH_PENDING:
+-		if (held < LONG_PRESS_MS) {
++		if (!menu_mode && held < LONG_PRESS_MS) {
+ 			// 轻点 = 左键点击（脉冲 + 合成左键事件）
+ 			press_input(INPUT_ACTIVATE);
+ 			release_input(INPUT_ACTIVATE);
+@@ -449,10 +460,135 @@ static void ensure_label_textures(void)
+ 	}
+ }
+ 
++void android_ui_pointer_logical(int *x, int *y)
++{
++	// SDL 在处理触摸时已同步更新合成鼠标位置（SDL_SendTouch -> SDL_SendMouseMotion）。
++	// 部分设备上 Java 侧触摸归一化基准（SurfaceView 宽度）与 SDL 窗口宽度不一致，
++	// 直接用 tfinger 归一化坐标乘窗口尺寸会偏移；复用与引擎光标一致的坐标链路。
++	int mx = 0, my = 0;
++	SDL_GetMouseState(&mx, &my);
++	float fx = 0, fy = 0;
++	SDL_RenderWindowToLogical(gfx.renderer, mx, my, &fx, &fy);
++	*x = (int)fx;
++	*y = (int)fy;
++}
++
++bool android_ui_handle_finger_event(const SDL_Event *e)
++{
++	const SDL_TouchFingerEvent *fe = &e->tfinger;
++	int lx = 0, ly = 0;
++	android_ui_pointer_logical(&lx, &ly);
++	switch (e->type) {
++	case SDL_FINGERDOWN:
++		android_ui_touch_down(fe->fingerId, (float)lx, (float)ly);
++		return touch.state == TOUCH_BUTTON;
++	case SDL_FINGERMOTION: {
++		bool pad = touch.state == TOUCH_BUTTON && fe->fingerId == touch.finger;
++		android_ui_touch_motion(fe->fingerId, (float)lx, (float)ly);
++		return pad;
++	}
++	case SDL_FINGERUP: {
++		bool pad = touch.state == TOUCH_BUTTON && fe->fingerId == touch.finger;
++		android_ui_touch_up(fe->fingerId, (float)lx, (float)ly);
++		return pad;
++	}
++	default:
++		return false;
++	}
++}
++
++static void overlay_free_textures(struct android_overlay *o)
++{
++	if (o->texture) {
++		SDL_DestroyTexture(o->texture);
++		o->texture = NULL;
++	}
++	if (o->rgba) {
++		SDL_FreeSurface(o->rgba);
++		o->rgba = NULL;
++	}
++}
++
++void android_ui_overlay_register(struct android_overlay *o, SDL_Surface *surface,
++		int x, int y, int w, int h)
++{
++	memset(o, 0, sizeof(*o));
++	o->surface = surface;
++	o->x = x;
++	o->y = y;
++	o->w = w;
++	o->h = h;
++	o->visible = true;
++	o->registered = true;
++	for (int i = 0; i < MAX_OVERLAYS; i++) {
++		if (!overlays[i]) {
++			overlays[i] = o;
++			break;
++		}
++	}
++	gfx_screen_dirty();
++}
++
++void android_ui_overlay_unregister(struct android_overlay *o)
++{
++	if (!o->registered)
++		return;
++	overlay_free_textures(o);
++	for (int i = 0; i < MAX_OVERLAYS; i++) {
++		if (overlays[i] == o)
++			overlays[i] = NULL;
++	}
++	o->registered = false;
++	o->visible = false;
++	o->surface = NULL;
++	gfx_screen_dirty();
++}
++
++void android_ui_overlay_show(struct android_overlay *o, bool visible)
++{
++	o->visible = visible;
++	gfx_screen_dirty();
++}
++
++void android_ui_overlay_update(struct android_overlay *o)
++{
++	if (!o->registered || !o->surface || !gfx.renderer)
++		return;
++	SDL_Surface *s = o->surface;
++	if (!o->rgba || o->rgba->w != s->w || o->rgba->h != s->h) {
++		overlay_free_textures(o);
++		o->rgba = SDL_CreateRGBSurfaceWithFormat(0, s->w, s->h, 32, SDL_PIXELFORMAT_RGBA32);
++		if (!o->rgba)
++			return;
++	}
++	if (SDL_ConvertPixels(s->w, s->h, s->format->format, s->pixels, s->pitch,
++			SDL_PIXELFORMAT_RGBA32, o->rgba->pixels, o->rgba->pitch) < 0)
++		return;
++	if (!o->texture) {
++		o->texture = SDL_CreateTexture(gfx.renderer, SDL_PIXELFORMAT_RGBA32,
++				SDL_TEXTUREACCESS_STREAMING, s->w, s->h);
++		if (!o->texture)
++			return;
++	}
++	if (SDL_UpdateTexture(o->texture, NULL, o->rgba->pixels, o->rgba->pitch) < 0)
++		return;
++	gfx_screen_dirty();
++}
++
+ void android_ui_draw(void)
+ {
+ 	android_ui_poll();
+-	if (!config.virtual_pad || nr_pad_buttons <= 0 || !gfx.renderer)
++	if (!gfx.renderer)
++		return;
++	// 先把单窗口叠加层（状态/日程/弹出菜单）画到主渲染器
++	for (int i = 0; i < MAX_OVERLAYS; i++) {
++		struct android_overlay *o = overlays[i];
++		if (!o || !o->visible || !o->texture)
++			continue;
++		SDL_Rect dst = { o->x, o->y, o->w, o->h };
++		SDL_RenderCopy(gfx.renderer, o->texture, NULL, &dst);
++	}
++	if (!config.virtual_pad || nr_pad_buttons <= 0)
+ 		return;
+ 	ensure_label_textures();
+ 	ensure_layout((int)gfx_view.w, (int)gfx_view.h);
+diff --git a/src/input.c b/src/input.c
+index d46061f566bcca5ee100ed46eddb0d5f228eb4f9..0616b7adc8c488117b394de6792885a33f6a24fa 100644
+--- a/src/input.c
++++ b/src/input.c
+@@ -327,18 +327,6 @@ static bool active_controller(int which)
+ 			SDL_GameControllerGetJoystick(controller));
+ }
+ 
+-#ifdef __ANDROID__
+-static void finger_to_logical(float *x, float *y)
+-{
+-	// SDL 在处理触摸时已同步更新合成鼠标位置（SDL_SendTouch -> SDL_SendMouseMotion）。
+-	// 部分设备上 Java 侧触摸归一化基准（SurfaceView 宽度）与 SDL 窗口宽度不一致，
+-	// 直接用 tfinger 归一化坐标乘窗口尺寸会偏移；复用与引擎光标一致的坐标链路。
+-	int mx = 0, my = 0;
+-	SDL_GetMouseState(&mx, &my);
+-	SDL_RenderWindowToLogical(gfx.renderer, mx, my, x, y);
+-}
+-#endif
+-
+ void handle_events(void)
+ {
+ 	SDL_Event e;
+@@ -385,24 +373,11 @@ void handle_events(void)
+ 			mouse_event(&e.button, false);
+ 			break;
+ #ifdef __ANDROID__
+-		case SDL_FINGERDOWN: {
+-			float x, y;
+-			finger_to_logical(&x, &y);
+-			android_ui_touch_down(e.tfinger.fingerId, x, y);
++		case SDL_FINGERDOWN:
++		case SDL_FINGERMOTION:
++		case SDL_FINGERUP:
++			android_ui_handle_finger_event(&e);
+ 			break;
+-		}
+-		case SDL_FINGERMOTION: {
+-			float x, y;
+-			finger_to_logical(&x, &y);
+-			android_ui_touch_motion(e.tfinger.fingerId, x, y);
+-			break;
+-		}
+-		case SDL_FINGERUP: {
+-			float x, y;
+-			finger_to_logical(&x, &y);
+-			android_ui_touch_up(e.tfinger.fingerId, x, y);
+-			break;
+-		}
+ #endif
+ 		case SDL_MOUSEWHEEL:
+ 			if (e.wheel.windowID != gfx.window_id)
+diff --git a/src/popup_menu.c b/src/popup_menu.c
+index e4864f228a9965614f68b3f15b230830164f6158..64ce9d011c0837325e824f1b83b1a371cc2124ea 100644
+--- a/src/popup_menu.c
++++ b/src/popup_menu.c
+@@ -22,9 +22,25 @@
+ #include "gfx_private.h"
+ #include "popup_menu.h"
+ #include "vm.h"
++#ifdef __ANDROID__
++#include <math.h>
++#include "gfx.h"
++#include "android_ui.h"
++#endif
+ 
+ static bool wayland = false;
+ 
++#ifdef __ANDROID__
++#define ANDROID_TAP_SLOP 14.0f
++#define ANDROID_LONG_PRESS_MS 450
++static int android_ptr_x = -1;
++static int android_ptr_y = -1;
++static uint32_t android_touch_time;
++static float android_touch_x, android_touch_y;
++static bool android_touch_active;
++static bool android_touch_moved;
++#endif
++
+ enum menu_entry_type {
+ 	MENU_ENTRY_LABEL,
+ 	MENU_ENTRY_RADIO,
+@@ -224,6 +240,9 @@ struct menu_window {
+ 
+ 	struct menu_window *parent;
+ 	struct menu_window *child;
++#ifdef __ANDROID__
++	struct android_overlay overlay;
++#endif
+ };
+ 
+ struct popup_delayed_open {
+@@ -460,6 +479,17 @@ static void draw_entry(struct menu_window *m, struct menu_entry *e, bool selecte
+ 
+ static struct menu_entry *popup_window_selected(struct menu_window *m)
+ {
++#ifdef __ANDROID__
++	if (!m->opened)
++		return NULL;
++	int mouse_x = android_ptr_x - m->x;
++	int mouse_y = android_ptr_y - m->y;
++	if (mouse_x < 0 || mouse_y < 0 || mouse_x >= m->width || mouse_y >= m->height)
++		return NULL;
++	if (mouse_x < BORDER_SIZE || mouse_x >= m->width - BORDER_SIZE
++			|| mouse_y < BORDER_SIZE || mouse_y >= m->height - BORDER_SIZE)
++		return NULL;
++#else
+ 	SDL_Window *focus_window = SDL_GetMouseFocus();
+ 	if (!focus_window || m->window != focus_window)
+ 		return NULL;
+@@ -469,6 +499,7 @@ static struct menu_entry *popup_window_selected(struct menu_window *m)
+ 	if (mouse_x < BORDER_SIZE || mouse_x >= m->width - BORDER_SIZE
+ 			|| mouse_y < BORDER_SIZE || mouse_y >= m->height - BORDER_SIZE)
+ 		return NULL;
++#endif
+ 
+ 	int y = BORDER_SIZE;
+ 	struct menu_entry *e;
+@@ -504,6 +535,16 @@ static void popup_window_close(struct menu_window *m)
+ 			delayed_opens[i].t = 0;
+ 		}
+ 	}
++#ifdef __ANDROID__
++	android_ui_overlay_unregister(&m->overlay);
++	SDL_FreeSurface(m->surface);
++	m->surface = NULL;
++	m->window = NULL;
++	m->renderer = NULL;
++	m->texture = NULL;
++	m->window_id = 0;
++	m->opened = false;
++#else
+ 	SDL_FreeSurface(m->surface);
+ 	SDL_DestroyTexture(m->texture);
+ 	SDL_DestroyRenderer(m->renderer);
+@@ -514,6 +555,7 @@ static void popup_window_close(struct menu_window *m)
+ 	m->surface = NULL;
+ 	m->window_id = 0;
+ 	m->opened = false;
++#endif
+ 	if (m->parent && m->parent->child == m)
+ 		m->parent->child = NULL;
+ 	cancel_delayed_close(m);
+@@ -557,10 +599,14 @@ static void popup_window_update(struct menu_window *m)
+ 	}
+ 
+ 	// update screen
++#ifdef __ANDROID__
++	android_ui_overlay_update(&m->overlay);
++#else
+ 	SDL_CALL(SDL_UpdateTexture, m->texture, NULL, m->surface->pixels, m->surface->pitch);
+ 	SDL_CALL(SDL_RenderClear, m->renderer);
+ 	SDL_CALL(SDL_RenderCopy, m->renderer, m->texture, NULL, NULL);
+ 	SDL_RenderPresent(m->renderer);
++#endif
+ }
+ 
+ static bool window_is_child(struct menu_window *m, int window_id)
+@@ -587,6 +633,23 @@ static bool window_is_related(struct menu_window *m, int window_id)
+ 		|| window_is_parent(m, window_id);
+ }
+ 
++static void popup_window_activate(struct menu_window *m)
++{
++	if (!m->selected || !m->selected->active)
++		return;
++	if (m->selected->type == MENU_ENTRY_LABEL) {
++		struct menu_label *label = &m->selected->label;
++		popup_window_close_all(m);
++		if (label->on_click)
++			label->on_click(label->data);
++	} else if (m->selected->type == MENU_ENTRY_RADIO) {
++		struct menu_radio *radio = &m->selected->radio;
++		popup_window_close_all(m);
++		if (radio->on_click)
++			radio->on_click(radio->index, radio->data);
++	}
++}
++
+ static void popup_window_handle_event(struct menu_window *m, SDL_Event *e)
+ {
+ 	switch (e->type) {
+@@ -625,17 +688,8 @@ static void popup_window_handle_event(struct menu_window *m, SDL_Event *e)
+ 			break;
+ 		if (!m->selected || !m->selected->active)
+ 			break;
+-		if (m->selected->type == MENU_ENTRY_LABEL) {
+-			struct menu_label *label = &m->selected->label;
+-			popup_window_close_all(m);
+-			if (label->on_click)
+-				label->on_click(label->data);
+-			return;
+-		} else if (m->selected->type == MENU_ENTRY_RADIO) {
+-			struct menu_radio *radio = &m->selected->radio;
+-			popup_window_close_all(m);
+-			if (radio->on_click)
+-				radio->on_click(radio->index, radio->data);
++		if (m->selected->type == MENU_ENTRY_LABEL || m->selected->type == MENU_ENTRY_RADIO) {
++			popup_window_activate(m);
+ 			return;
+ 		}
+ 		break;
+@@ -739,6 +793,29 @@ static void popup_window_init(struct menu_window *w, struct menu *m, int x, int
+ 	w->y = y;
+ 	w->selected = NULL;
+ 	calc_size(m, &w->width, &w->height, &w->text_x, &w->hotkey_x);
++#ifdef __ANDROID__
++	// Android 仅支持单窗口：以主窗口逻辑坐标作为位置，并夹取到视口内
++	if (w->x + w->width > (int)gfx_view.w)
++		w->x = (int)gfx_view.w - w->width;
++	// 底部预留虚拟按键条高度，避免菜单项被按键遮挡
++	int bottom_limit = (int)gfx_view.h - 52;
++	if (bottom_limit < w->height)
++		bottom_limit = w->height;
++	if (w->y + w->height > bottom_limit)
++		w->y = bottom_limit - w->height;
++	if (w->x < 0)
++		w->x = 0;
++	if (w->y < 0)
++		w->y = 0;
++	w->window = NULL;
++	w->renderer = NULL;
++	w->texture = NULL;
++	w->window_id = 0;
++	w->parent = NULL;
++	w->child = NULL;
++	SDL_CTOR(SDL_CreateRGBSurfaceWithFormat, w->surface, 0, w->width, w->height,
++			GFX_DIRECT_BPP, GFX_DIRECT_FORMAT);
++#else
+ 	SDL_CTOR(SDL_CreateWindow, w->window, "", x, y, w->width, w->height,
+ 			SDL_WINDOW_BORDERLESS
+ 			| SDL_WINDOW_POPUP_MENU
+@@ -753,6 +830,7 @@ static void popup_window_init(struct menu_window *w, struct menu *m, int x, int
+ 			SDL_TEXTUREACCESS_STATIC, w->width, w->height);
+ 	w->parent = NULL;
+ 	w->child = NULL;
++#endif
+ 
+ 	// draw initial state (no selection)
+ 	map_colors(w->surface->format);
+@@ -762,6 +840,9 @@ static void popup_window_init(struct menu_window *w, struct menu *m, int x, int
+ 	vector_foreach_p(e, m->entries) {
+ 		draw_entry(w, e, false);
+ 	}
++#ifdef __ANDROID__
++	android_ui_overlay_register(&w->overlay, w->surface, w->x, w->y, w->width, w->height);
++#endif
+ }
+ 
+ static struct menu_window *popup_window_new(struct menu *menu, int x, int y)
+@@ -820,10 +901,109 @@ static void run_delayed_close(struct popup_delayed_close *d)
+ 	popup_window_free(d->window);
+ }
+ 
++#ifdef __ANDROID__
++static void popup_android_update(struct menu_window *m)
++{
++	while (m) {
++		if (m->opened)
++			popup_window_update(m);
++		m = m->child;
++	}
++}
++
++static struct menu_window *popup_android_hit(struct menu_window *root, int x, int y)
++{
++	if (x < root->x || y < root->y || x >= root->x + root->width || y >= root->y + root->height)
++		return NULL;
++	struct menu_window *m = root;
++	while (m->child) {
++		struct menu_window *c = m->child;
++		if (x >= c->x && y >= c->y && x < c->x + c->width && y < c->y + c->height)
++			m = c;
++		else
++			break;
++	}
++	return m;
++}
++
++static void popup_android_open_submenu(struct menu_window *m)
++{
++	if (!m->selected || m->selected->type != MENU_ENTRY_SUBMENU || m->child)
++		return;
++	struct popup_delayed_open d = {
++		.t = 0,
++		.menu = m->selected->submenu,
++		.entry = m->selected,
++		.parent = m,
++	};
++	run_delayed_open(&d);
++	if (m->child)
++		popup_window_update(m->child);
++}
++
++static void popup_android_finger_event(struct menu_window *root, const SDL_Event *e)
++{
++	// 同一批轮询里 DOWN/UP 可能连续到达，每个事件都先刷新指针逻辑坐标
++	android_ui_pointer_logical(&android_ptr_x, &android_ptr_y);
++	if (e->type == SDL_FINGERDOWN) {
++		android_touch_time = SDL_GetTicks();
++		android_touch_x = (float)android_ptr_x;
++		android_touch_y = (float)android_ptr_y;
++		android_touch_active = true;
++		android_touch_moved = false;
++	} else if (e->type == SDL_FINGERMOTION) {
++		if (android_touch_active && !android_touch_moved) {
++			float dx = (float)android_ptr_x - android_touch_x;
++			float dy = (float)android_ptr_y - android_touch_y;
++			if (dx * dx + dy * dy > ANDROID_TAP_SLOP * ANDROID_TAP_SLOP)
++				android_touch_moved = true;
++		}
++	} else if (e->type == SDL_FINGERUP) {
++		if (!android_touch_active)
++			return;
++		android_touch_active = false;
++		uint32_t held = SDL_GetTicks() - android_touch_time;
++		if (android_touch_moved)
++			return;
++		if (held >= ANDROID_LONG_PRESS_MS) {
++			popup_window_close_all(root);
++			return;
++		}
++		// 轻点：命中菜单项则激活/打开子菜单；点在菜单外则关闭
++		struct menu_window *w = popup_android_hit(root, android_ptr_x, android_ptr_y);
++		if (!w) {
++			popup_window_close_all(root);
++			return;
++		}
++		popup_window_update(w);
++		struct menu_entry *sel = w->selected;
++		if (!sel || !sel->active)
++			return;
++		if (sel->type == MENU_ENTRY_LABEL || sel->type == MENU_ENTRY_RADIO)
++			popup_window_activate(w);
++		else if (sel->type == MENU_ENTRY_SUBMENU)
++			popup_android_open_submenu(w);
++	}
++}
++#endif
++
+ void popup_menu_run(struct menu *m, int x, int y)
+ {
+ 	wayland = !strcmp(SDL_GetCurrentVideoDriver(), "wayland");
+ 
++#ifdef __ANDROID__
++	{
++		// 参数为窗口坐标（win_x + mouse_x），转为逻辑坐标
++		float lx = 0, ly = 0;
++		SDL_RenderWindowToLogical(gfx.renderer, x, y, &lx, &ly);
++		x = (int)lx;
++		y = (int)ly;
++	}
++	android_ui_set_menu_mode(true);
++	android_ui_pointer_logical(&android_ptr_x, &android_ptr_y);
++	android_touch_active = false;
++#endif
++
+ 	struct menu_window w;
+ 	popup_window_init(&w, m, x, y);
+ 
+@@ -833,6 +1013,9 @@ void popup_menu_run(struct menu *m, int x, int y)
+ 	cursor_unload();
+ 
+ 	w.opened = true;
++#ifdef __ANDROID__
++	popup_window_update(&w);
++#endif
+ 	vm_timer_t timer = vm_timer_create();
+ 	while (w.opened) {
+ 		uint32_t ticks = SDL_GetTicks();
+@@ -853,12 +1036,38 @@ void popup_menu_run(struct menu *m, int x, int y)
+ 			if (e.type == SDL_WINDOWEVENT && e.window.windowID == gfx.window_id) {
+ 				handle_window_event(&e.window);
+ 			} else {
++#ifdef __ANDROID__
++				if (e.type == SDL_FINGERDOWN || e.type == SDL_FINGERMOTION || e.type == SDL_FINGERUP) {
++					bool pad = android_ui_handle_finger_event(&e);
++					if (!pad)
++						popup_android_finger_event(&w, &e);
++				} else if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) {
++					popup_window_close_all(&w);
++				}
++				// 其余事件（含触摸合成的鼠标事件）忽略
++#else
+ 				popup_window_handle_event(&w, &e);
++#endif
+ 			}
+ 		}
++		if (!w.opened)
++			break;
++#ifdef __ANDROID__
++		android_ui_pointer_logical(&android_ptr_x, &android_ptr_y);
++		if (android_touch_active && !android_touch_moved
++				&& ticks - android_touch_time >= ANDROID_LONG_PRESS_MS) {
++			android_touch_active = false;
++			popup_window_close_all(&w);
++			break;
++		}
++		popup_android_update(&w);
++#endif
+ 		gfx_update();
+ 		vm_timer_tick(&timer, 16);
+ 	}
++#ifdef __ANDROID__
++	android_ui_set_menu_mode(false);
++#endif
+ 
+ 	cursor_reload();
+ 	SDL_ShowCursor(cursor_state);
+diff --git a/src/shuusaku/schedule.c b/src/shuusaku/schedule.c
+index d4e2dfaf33d8c2e5a1b55f41cc6410a15fb09579..e466e8715cac0839e0590dcd7f9fb26e2c9fe49c 100644
+--- a/src/shuusaku/schedule.c
++++ b/src/shuusaku/schedule.c
+@@ -28,6 +28,9 @@
+ #include "vm.h"
+ 
+ #include "shuusaku.h"
++#ifdef __ANDROID__
++#include "android_ui.h"
++#endif
+ 
+ #define SCHEDULE_WINDOW_W 800
+ #define SCHEDULE_WINDOW_H 376
+@@ -49,8 +52,20 @@ static struct {
+ 	int plan_t;
+ 	vm_timer_t flash_timer;
+ 	bool flash_on;
++#ifdef __ANDROID__
++	struct android_overlay overlay;
++#endif
+ } schedule = {0};
+ 
++#ifdef __ANDROID__
++static bool sched_swipe_active;
++static int sched_swipe_start_x;
++static int sched_swipe_start_y;
++static uint32_t sched_swipe_time;
++#endif
++
++void schedule_window_update(void);
++
+ static struct sched_away_event *away_events[NR_LOC] = {0};
+ 
+ /*
+@@ -326,6 +341,12 @@ void schedule_window_draw(void)
+ 
+ void schedule_window_init(void)
+ {
++#ifdef __ANDROID__
++	schedule.window = NULL;
++	schedule.renderer = NULL;
++	schedule.texture = NULL;
++	schedule.window_id = 0;
++#else
+ 	int x, y;
+ 	SDL_GetWindowPosition(gfx.window, &x, &y);
+ 	SDL_CTOR(SDL_CreateWindow, schedule.window, "スケジュール表",
+@@ -339,6 +360,7 @@ void schedule_window_init(void)
+ 	SDL_CTOR(SDL_CreateTexture, schedule.texture, schedule.renderer,
+ 			gfx.display->format->format, SDL_TEXTUREACCESS_STATIC,
+ 			SCHEDULE_WINDOW_W, SCHEDULE_WINDOW_H);
++#endif
+ 	SDL_CTOR(SDL_CreateRGBSurfaceWithFormat, schedule.parts, 0,
+ 			SCHEDULE_WINDOW_W, SCHEDULE_WINDOW_H,
+ 			GFX_INDEXED_BPP, GFX_INDEXED_FORMAT);
+@@ -349,9 +371,22 @@ void schedule_window_init(void)
+ 			160, SCHEDULE_WINDOW_H,
+ 			GFX_DIRECT_BPP, GFX_DIRECT_FORMAT);
+ 
++#ifdef __ANDROID__
++	// 按主窗口视野缩放并居中叠加显示
++	float sx = (float)gfx_view.w / SCHEDULE_WINDOW_W;
++	float sy = (float)gfx_view.h / SCHEDULE_WINDOW_H;
++	float scale = sx < sy ? sx : sy;
++	int dw = (int)(SCHEDULE_WINDOW_W * scale);
++	int dh = (int)(SCHEDULE_WINDOW_H * scale);
++	int dx = ((int)gfx_view.w - dw) / 2;
++	int dy = ((int)gfx_view.h - dh) / 2;
++	android_ui_overlay_register(&schedule.overlay, schedule.display, dx, dy, dw, dh);
++	android_ui_overlay_show(&schedule.overlay, false);
++#else
+ 	SDL_Surface *icon = icon_get(1);
+ 	if (icon)
+ 		SDL_SetWindowIcon(schedule.window, icon);
++#endif
+ 
+ 	// load UI parts
+ 	struct cg *cg = asset_cg_load("dialy.gpx");
+@@ -398,7 +433,11 @@ static void update_time(void)
+ 
+ static void schedule_close(void)
+ {
++#ifdef __ANDROID__
++	android_ui_overlay_show(&schedule.overlay, false);
++#else
+ 	SDL_HideWindow(schedule.window);
++#endif
+ 	audio_sysse_play("se03.wav", 0);
+ 	schedule.open = false;
+ }
+@@ -428,7 +467,12 @@ void shuusaku_schedule_window_toggle(void)
+ 			schedule.start_t = min(136, schedule.current_t) & ~1;
+ 		}
+ 		schedule_window_draw();
++#ifdef __ANDROID__
++		schedule_window_update();
++		android_ui_overlay_show(&schedule.overlay, true);
++#else
+ 		SDL_ShowWindow(schedule.window);
++#endif
+ 		audio_sysse_play("se02.wav", 0);
+ 	}
+ }
+@@ -441,11 +485,15 @@ void schedule_window_update(void)
+ 		schedule_close();
+ 		return;
+ 	}
++#ifdef __ANDROID__
++	android_ui_overlay_update(&schedule.overlay);
++#else
+ 	SDL_CALL(SDL_UpdateTexture, schedule.texture, NULL, schedule.display->pixels,
+ 			schedule.display->pitch);
+ 	SDL_CALL(SDL_RenderClear, schedule.renderer);
+ 	SDL_CALL(SDL_RenderCopy, schedule.renderer, schedule.texture, NULL, NULL);
+ 	SDL_RenderPresent(schedule.renderer);
++#endif
+ }
+ 
+ void shuusaku_schedule_update(void)
+@@ -710,10 +758,59 @@ static void scroll_right(void)
+ 	}
+ }
+ 
++#ifdef __ANDROID__
++static bool schedule_android_local(int lx, int ly, int *ox, int *oy)
++{
++	struct android_overlay *o = &schedule.overlay;
++	if (!o->registered || lx < o->x || ly < o->y
++			|| lx >= o->x + o->w || ly >= o->y + o->h)
++		return false;
++	*ox = (lx - o->x) * SCHEDULE_WINDOW_W / o->w;
++	*oy = (ly - o->y) * SCHEDULE_WINDOW_H / o->h;
++	return true;
++}
++#endif
++
+ bool shuusaku_schedule_window_event(SDL_Event *e)
+ {
+ 	if (!schedule.open)
+ 		return false;
++#ifdef __ANDROID__
++	switch (e->type) {
++	case SDL_MOUSEBUTTONDOWN: {
++		// 触摸轻点会同时产生 SDL 合成左键与 android_ui 推送的左键（事件坐标为逻辑坐标）
++		if (e->button.which != SDL_TOUCH_MOUSEID || e->button.button != SDL_BUTTON_LEFT)
++			break;
++		int ox, oy;
++		if (schedule_android_local(e->button.x, e->button.y, &ox, &oy)) {
++			schedule_mouse_down(ox, oy);
++			return true;
++		}
++		break;
++	}
++	case SDL_FINGERDOWN:
++		sched_swipe_active = true;
++		sched_swipe_time = SDL_GetTicks();
++		android_ui_pointer_logical(&sched_swipe_start_x, &sched_swipe_start_y);
++		break;
++	case SDL_FINGERUP:
++		if (sched_swipe_active) {
++			sched_swipe_active = false;
++			int x = 0, y = 0;
++			android_ui_pointer_logical(&x, &y);
++			int dx = x - sched_swipe_start_x;
++			uint32_t held = SDL_GetTicks() - sched_swipe_time;
++			if (abs(dx) > 40 && held < 800) {
++				if (dx < 0)
++					scroll_right();
++				else
++					scroll_left();
++			}
++		}
++		break;
++	}
++	return false;
++#else
+ 	switch (e->type) {
+ 	case SDL_WINDOWEVENT:
+ 		if (e->window.windowID != schedule.window_id)
+@@ -763,6 +860,7 @@ bool shuusaku_schedule_window_event(SDL_Event *e)
+ 		return true;
+ 	}
+ 	return false;
++#endif
+ }
+ 
+ void shuusaku_schedule_set_plan_time(unsigned day, unsigned t)
+diff --git a/src/shuusaku/status.c b/src/shuusaku/status.c
+index 13730417f365c8dc7f6b7804337719736e342096..70af77123b14424b5092b1a0dc23be98c54b56a0 100644
+--- a/src/shuusaku/status.c
++++ b/src/shuusaku/status.c
+@@ -23,6 +23,9 @@
+ #include "gfx.h"
+ #include "gfx_private.h"
+ #include "vm.h"
++#ifdef __ANDROID__
++#include "android_ui.h"
++#endif
+ 
+ #include "shuusaku.h"
+ 
+@@ -38,6 +41,9 @@ static struct {
+ 	SDL_Texture *texture;
+ 	SDL_Surface *parts;
+ 	SDL_Surface *display;
++#ifdef __ANDROID__
++	struct android_overlay overlay;
++#endif
+ } status;
+ 
+ /*
+@@ -118,16 +124,24 @@ static void status_window_update(void)
+ {
+ 	if (!status.open)
+ 		return;
++#ifdef __ANDROID__
++	android_ui_overlay_update(&status.overlay);
++#else
+ 	SDL_CALL(SDL_UpdateTexture, status.texture, NULL, status.display->pixels,
+ 			status.display->pitch);
+ 	SDL_CALL(SDL_RenderClear, status.renderer);
+ 	SDL_CALL(SDL_RenderCopy, status.renderer, status.texture, NULL, NULL);
+ 	SDL_RenderPresent(status.renderer);
++#endif
+ }
+ 
+ static void status_close(void)
+ {
++#ifdef __ANDROID__
++	android_ui_overlay_show(&status.overlay, false);
++#else
+ 	SDL_HideWindow(status.window);
++#endif
+ 	audio_sysse_play("se03.wav", 0);
+ 	status.open = false;
+ }
+@@ -141,7 +155,12 @@ void shuusaku_status_window_toggle(void)
+ 			return;
+ 		status.open = true;
+ 		status_window_draw();
++#ifdef __ANDROID__
++		status_window_update();
++		android_ui_overlay_show(&status.overlay, true);
++#else
+ 		SDL_ShowWindow(status.window);
++#endif
+ 		audio_sysse_play("se02.wav", 0);
+ 	}
+ }
+@@ -187,6 +206,12 @@ bool shuusaku_status_window_event(SDL_Event *e)
+ 
+ void shuusaku_status_init(void)
+ {
++#ifdef __ANDROID__
++	status.window = NULL;
++	status.renderer = NULL;
++	status.texture = NULL;
++	status.window_id = 0;
++#else
+ 	int x, y;
+ 	SDL_GetWindowPosition(gfx.window, &x, &y);
+ 	SDL_CTOR(SDL_CreateWindow, status.window, "風呂・食事＆アイテム",
+@@ -200,16 +225,23 @@ void shuusaku_status_init(void)
+ 	SDL_CTOR(SDL_CreateTexture, status.texture, status.renderer,
+ 			gfx.display->format->format, SDL_TEXTUREACCESS_STATIC,
+ 			STATUS_WINDOW_W, STATUS_WINDOW_H);
++#endif
+ 	SDL_CTOR(SDL_CreateRGBSurfaceWithFormat, status.parts, 0,
+ 			STATUS_WINDOW_W, STATUS_PARTS_H,
+ 			GFX_INDEXED_BPP, GFX_INDEXED_FORMAT);
+ 	SDL_CTOR(SDL_CreateRGBSurfaceWithFormat, status.display, 0,
+ 			STATUS_WINDOW_W, STATUS_WINDOW_H,
+ 			GFX_DIRECT_BPP, GFX_DIRECT_FORMAT);
+-
++#ifdef __ANDROID__
++	// 顶部叠加显示（与主窗口同宽）
++	android_ui_overlay_register(&status.overlay, status.display,
++			0, 0, STATUS_WINDOW_W, STATUS_WINDOW_H);
++	android_ui_overlay_show(&status.overlay, false);
++#else
+ 	SDL_Surface *icon = icon_get(2);
+ 	if (icon)
+ 		SDL_SetWindowIcon(status.window, icon);
++#endif
+ 
+ 	// load UI parts
+ 	struct cg *cg = asset_cg_load("propitem.gpx");

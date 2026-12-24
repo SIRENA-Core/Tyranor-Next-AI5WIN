@@ -3,3 +3,4 @@
 0002-tyn-add-Android-touch-input-and-virtual-pad.patch
 0003-tyn-support-Android-restart-via-host-activity-relaun.patch
 0004-tyn-fix-Android-touch-coordinates-and-virtual-pad-re.patch
+0005-tyn-add-Android-single-window-overlay-for-auxiliary-.patch
