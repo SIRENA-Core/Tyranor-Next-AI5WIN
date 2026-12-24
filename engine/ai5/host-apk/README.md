@@ -10,7 +10,7 @@
   - `Ai5LaunchActivity.java`：校验 `GAME_DIR`（绝对路径、拒绝 `.`/`..`/控制字符、必须为存在目录）后拉起 `Ai5Activity`；
   - `Ai5Activity.java`：继承 `org.libsdl.app.SDLActivity`，按序加载 `SDL2`、`SDL2_ttf`、`SDL2_mixer`、`main`（`libmain.so` 由上游 + 补丁用 Meson 交叉编译），`getArguments()` 输出 `[--game <id>] [ARGS...] <GAME_DIR>`；覆写 `setOrientationBis` 固定横屏（`SENSOR_LANDSCAPE`，避免 SDL 的 `FULL_USER` 跟随传感器竖屏）；提供 `relaunchGame()` 供引擎 `restart()` 经 JNI 回调（补丁 0003），以原启动参数重启游戏进程；覆写 `messageboxCreateAndShow(Bundle)` 将 SDL 消息框（错误提示/退出确认等）渲染为 MD3 深色风格 Dialog（纯原生 View + `GradientDrawable`/`RippleDrawable`，无 AndroidX/Material 依赖）。
 - `src/main/java/org/libsdl/app/`：SDL2 2.32.10 `android-project` 模板 Java 源（zlib 许可，见根目录 `NOTICE.md`），未做修改。
-- `res/values/strings.xml`：应用名 `AI5WIN`；图标资源：`res/mipmap-anydpi-v26/ic_launcher.xml`（自适应图标：`drawable/ic_launcher_background.xml` 蓝色渐变背景 + `drawable-xxxhdpi/ic_launcher_foreground.png` 透明 `elf` Logo）与 `res/mipmap-{mdpi..xxxhdpi}/ic_launcher.png` 各密度 legacy 方形图标，`AndroidManifest.xml` 通过 `android:icon="@mipmap/ic_launcher"` 引用。
+- `res/values/strings.xml`：应用名 `Tyranor Next-AI5WIN`（应用于 application 与游戏窗口 label）；图标资源：`res/mipmap-anydpi-v26/ic_launcher.xml`（自适应图标：`drawable/ic_launcher_background.xml` 蓝色渐变背景 + `drawable-xxxhdpi/ic_launcher_foreground.png` 透明 `elf` Logo）与 `res/mipmap-{mdpi..xxxhdpi}/ic_launcher.png` 各密度 legacy 方形图标，`AndroidManifest.xml` 通过 `android:icon="@mipmap/ic_launcher"` 引用。
 
 ## 调用示例
 
