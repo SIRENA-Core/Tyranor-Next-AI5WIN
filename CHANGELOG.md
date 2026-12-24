@@ -10,6 +10,7 @@
 - CI/CD 固定 APK 签名：三个 workflow 统一从 GitHub Secrets（`AI5_KEYSTORE_BASE64/AI5_STORE_PASS/AI5_KEY_ALIAS/AI5_KEY_PASS`）解码固定 keystore 并签名（当前为开发调试密钥，证书 SHA-256 `80:26:FE:47:...:CE:9A:B7`，与本地真机验收 APK 同签名，可覆盖安装）；`build-apk.py` 支持 `--keystore/--store-pass/--key-alias/--key-pass` 与 `AI5_KEYSTORE_FILE/AI5_STORE_PASS/AI5_KEY_ALIAS/AI5_KEY_PASS`（兼容 `ANDROID_KEYSTORE_*`）环境变量，并打印 `签名: source=... cert-sha256=...`；未配置 Secrets 时 `--dev` 回退 `build_root/dev-debug.keystore`。
 - 宿主播放器弹窗改为 **MD3 深色风格**（`Ai5Activity` 复写 `messageboxCreateAndShow`，纯原生代码实现：28dp 圆角 surfaceContainerHigh 容器、24sp 标题 / 14sp 正文、右侧对齐 40dp 胶囊按钮，默认按钮填充 tonal `secondaryContainer`、其余 primary 文本按钮 + bounded ripple，最大宽 560dp；不引入 AndroidX/Material 依赖、未修改 SDL 模板文件）。
 - 新增补丁 `0007-tyn-flush-main-frame-before-popup-menu-callbacks-on-.patch`：Android 叠加菜单关闭后、执行回调（如 Quit 的退出确认弹窗）前先重绘主画面，消除弹窗背后残留的菜单最后一帧。
+- 应用图标：基于 elf 标志图生成 Android 图标——`mipmap-anydpi-v26` 自适应图标（蓝色渐变背景 `#010441→#01778→#0053FA` + 透明前景 `elf` Logo）与各密度 legacy `mipmap-*/ic_launcher.png`，`AndroidManifest.xml` 增加 `android:icon="@mipmap/ic_launcher"`。
 - 真机（MAA-AN10 / Android 17）验收：YU-NO 完整流程（轻点/长按右键/Ctrl 按住快进/虚拟 Esc 返回/新游戏）；臭作主流程与姓名输入、SPACE 日程表叠加与滑动滚动、F1 状态栏叠加、MENU 上下文菜单全部通过，菜单「Restart」触发 `relaunchGame`（`:game` 进程 24477→24762 重新 `SDL_main`）与「Quit」原生确认框验证通过。
 - 宿主 `Ai5Activity` 增加 `relaunchGame()`；应用主题 `AppTheme` 将窗口背景设为黑色，消除 16:10 画面两侧白边。
 
