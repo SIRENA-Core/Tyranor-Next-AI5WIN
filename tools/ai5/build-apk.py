@@ -49,11 +49,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--build-root", required=True, type=Path, help="外部构建与产物输出目录（位于仓库外）")
     parser.add_argument("--output-apk", type=Path, default=None, help="可选：复制最终已签名 APK 到指定路径")
     parser.add_argument("--abis", default=None, help="目标 ABI（逗号分隔，默认取 source-lock.json 的 android.abis）")
-    parser.add_argument("--dev", action="store_true", help="使用临时调试密钥自动签名（仅开发测试）")
-    parser.add_argument("--keystore", type=Path, default=None, help="Release 签名 keystore 路径")
-    parser.add_argument("--store-pass", default=None, help="keystore 密码")
-    parser.add_argument("--key-alias", default=None, help="签名 alias")
-    parser.add_argument("--key-pass", default=None, help="key 密码")
+    parser.add_argument("--dev", action="store_true", help="允许使用调试签名：优先固定密钥（--keystore 或 AI5_KEYSTORE_FILE 环境变量），未提供时使用 build_root 下自动生成的临时调试密钥")
+    parser.add_argument("--keystore", type=Path, default=None, help="签名 keystore 路径（默认读 AI5_KEYSTORE_FILE / ANDROID_KEYSTORE_FILE 环境变量）")
+    parser.add_argument("--store-pass", default=None, help="keystore 密码（默认读 AI5_STORE_PASS / ANDROID_KEYSTORE_PASSWORD 环境变量）")
+    parser.add_argument("--key-alias", default=None, help="签名 alias（默认读 AI5_KEY_ALIAS / ANDROID_KEY_ALIAS 环境变量）")
+    parser.add_argument("--key-pass", default=None, help="key 密码（默认读 AI5_KEY_PASS / ANDROID_KEY_PASSWORD 环境变量）")
     parser.add_argument("--android-sdk", type=Path, default=None, help="显式指定 Android SDK 目录")
     parser.add_argument("--java-home", type=Path, default=None, help="显式指定 JDK 17 目录")
     parser.add_argument("--skip-apply-patches", action="store_true", help="假设外部工作区已干净打好补丁，跳过重置")
@@ -341,6 +341,62 @@ def package_apk(
     return unsigned_apk
 
 
+def resolve_signing(
+    args: argparse.Namespace,
+    build_root: Path,
+    keytool: Path,
+) -> tuple[Path, str, str, str, str]:
+    """解析签名密钥：优先 CLI/环境变量的固定密钥；--dev 且未提供固定密钥时回退 build_root 调试密钥。"""
+    keystore_arg = args.keystore
+    if keystore_arg is None:
+        env_ks = os.environ.get("AI5_KEYSTORE_FILE") or os.environ.get("ANDROID_KEYSTORE_FILE")
+        if env_ks:
+            keystore_arg = Path(env_ks)
+    store_pass = args.store_pass or os.environ.get("AI5_STORE_PASS") or os.environ.get("ANDROID_KEYSTORE_PASSWORD")
+    key_alias = args.key_alias or os.environ.get("AI5_KEY_ALIAS") or os.environ.get("ANDROID_KEY_ALIAS")
+    key_pass = args.key_pass or os.environ.get("AI5_KEY_PASS") or os.environ.get("ANDROID_KEY_PASSWORD")
+
+    if keystore_arg is not None:
+        keystore = keystore_arg.resolve()
+        if not keystore.is_file():
+            raise FileNotFoundError(f"keystore 不存在：{keystore}")
+        if not store_pass or not key_alias:
+            raise ValueError("使用固定签名 keystore 时必须提供 store-pass 与 key-alias（CLI 或环境变量）")
+        if not key_pass:
+            key_pass = store_pass
+        return keystore, store_pass, key_alias, key_pass, "fixed"
+
+    if not args.dev:
+        raise ValueError("非 --dev 构建需提供固定签名 keystore（--keystore 或 AI5_KEYSTORE_FILE / ANDROID_KEYSTORE_FILE 环境变量）")
+
+    keystore = build_root / "dev-debug.keystore"
+    if not keystore.is_file():
+        run_cmd(
+            [
+                str(keytool),
+                "-genkeypair",
+                "-keystore",
+                str(keystore),
+                "-storepass",
+                "android",
+                "-keypass",
+                "android",
+                "-alias",
+                "androiddebugkey",
+                "-keyalg",
+                "RSA",
+                "-keysize",
+                "2048",
+                "-validity",
+                "10000",
+                "-dname",
+                "CN=Android Debug,O=Android,C=US",
+            ],
+            log_prefix="keytool",
+        )
+    return keystore, "android", "androiddebugkey", "android", "dev-auto"
+
+
 def sign_apk(
     *,
     unsigned_apk: Path,
@@ -351,52 +407,14 @@ def sign_apk(
     keytool: Path,
     build_root: Path,
     args: argparse.Namespace,
-) -> None:
+) -> dict[str, str]:
     if aligned_apk.exists():
         aligned_apk.unlink()
     run_cmd(
         [str(zipalign), "-p", "-f", "4", str(unsigned_apk), str(aligned_apk)],
         log_prefix="zipalign",
     )
-    if args.dev:
-        keystore = build_root / "dev-debug.keystore"
-        if not keystore.is_file():
-            run_cmd(
-                [
-                    str(keytool),
-                    "-genkeypair",
-                    "-keystore",
-                    str(keystore),
-                    "-storepass",
-                    "android",
-                    "-keypass",
-                    "android",
-                    "-alias",
-                    "androiddebugkey",
-                    "-keyalg",
-                    "RSA",
-                    "-keysize",
-                    "2048",
-                    "-validity",
-                    "10000",
-                    "-dname",
-                    "CN=Android Debug,O=Android,C=US",
-                ],
-                log_prefix="keytool",
-            )
-        store_pass = key_pass = "android"
-        key_alias = "androiddebugkey"
-    else:
-        if args.keystore is None:
-            raise ValueError("Release 构建需提供 --keystore（或使用 --dev 调试签名）")
-        keystore = args.keystore.resolve()
-        if not keystore.is_file():
-            raise FileNotFoundError(f"keystore 不存在：{keystore}")
-        store_pass = args.store_pass or ""
-        key_pass = args.key_pass or store_pass
-        key_alias = args.key_alias or ""
-        if not store_pass or not key_alias:
-            raise ValueError("Release 构建需提供 --store-pass 与 --key-alias")
+    keystore, store_pass, key_alias, key_pass, source = resolve_signing(args, build_root, keytool)
 
     if final_apk.exists():
         final_apk.unlink()
@@ -418,7 +436,21 @@ def sign_apk(
         ],
         log_prefix="apksigner",
     )
-    run_cmd([str(apksigner), "verify", "--verbose", str(final_apk)], log_prefix="apksigner")
+    verify = run_cmd(
+        [str(apksigner), "verify", "--verbose", "--print-certs", str(final_apk)],
+        log_prefix="apksigner",
+    )
+    cert_sha256 = ""
+    for line in (verify.stdout or "").splitlines():
+        if "certificate SHA-256 digest" in line:
+            cert_sha256 = line.split(":", 1)[1].strip()
+            break
+    return {
+        "source": source,
+        "keystore": str(keystore),
+        "alias": key_alias,
+        "cert_sha256": cert_sha256,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -519,7 +551,7 @@ def main(argv: list[str] | None = None) -> int:
         out_dir = build_root / "out"
         out_dir.mkdir(parents=True, exist_ok=True)
         final_apk = out_dir / f"ai5-host-{version_name}.apk"
-        sign_apk(
+        signing = sign_apk(
             unsigned_apk=unsigned_apk,
             aligned_apk=aligned_apk,
             final_apk=final_apk,
@@ -528,6 +560,10 @@ def main(argv: list[str] | None = None) -> int:
             keytool=keytool,
             build_root=build_root,
             args=args,
+        )
+        print(
+            f"[build-apk] 签名: source={signing['source']}, alias={signing['alias']}, "
+            f"cert-sha256={signing['cert_sha256']}"
         )
 
         # 6. 校验清单与产物

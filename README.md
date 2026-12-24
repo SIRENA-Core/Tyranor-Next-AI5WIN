@@ -43,7 +43,7 @@ python3 tools/ai5/verify-upstream.py --series-only
 python3 tools/ai5/verify-upstream.py --source ../ai5-sdl2-src --patched
 ```
 
-正式发布签名：`--keystore <path> --store-pass <pwd> --key-alias <alias> --key-pass <pwd>`（不传 `--dev`）。
+签名：CI（三个 workflow）统一使用 GitHub Secrets `AI5_KEYSTORE_BASE64` / `AI5_STORE_PASS` / `AI5_KEY_ALIAS` / `AI5_KEY_PASS` 解码出的固定 keystore（当前为与本地开发调试一致的 `androiddebugkey`，证书 SHA-256 `80:26:FE:47:47:11:00:3F:4B:F2:C3:22:3A:BB:03:CF:72:B3:7D:46:BF:3A:F4:08:3F:B5:7D:34:2D:CE:9A:B7`），每次 CI 产物签名一致、可覆盖安装；未配置 Secrets 时 `--dev` 回退到 `build_root/dev-debug.keystore`（首次自动生成）。本地固定签名可传 `--keystore <path> --store-pass <pwd> --key-alias <alias> --key-pass <pwd>`，或环境变量 `AI5_KEYSTORE_FILE` / `AI5_STORE_PASS` / `AI5_KEY_ALIAS` / `AI5_KEY_PASS`（兼容 `ANDROID_KEYSTORE_FILE` / `ANDROID_KEYSTORE_PASSWORD` / `ANDROID_KEY_ALIAS` / `ANDROID_KEY_PASSWORD`）；构建输出会打印 `签名: source=fixed|dev-auto, alias=..., cert-sha256=...`。
 
 ## 维护与上游同步
 

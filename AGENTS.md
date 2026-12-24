@@ -24,6 +24,7 @@
 4. **零污染构建与上游自动同步**
    - 上游克隆、依赖源码/构建缓存、Meson 构建目录、APK 暂存与签名产物一律输出到仓库外部目录，确保本仓库工作区干净。
    - 依赖版本（SDL2/SDL2_ttf/SDL2_mixer/freetype/libpng）与 NDK/build-tools 版本固化在 `source-lock.json`，由 `build-deps.py` 校验 tarball SHA-256 后从源码交叉构建，不做在线浮动下载。
+   - CI 固定签名：三个 workflow 优先用 Secrets `AI5_KEYSTORE_BASE64` / `AI5_STORE_PASS` / `AI5_KEY_ALIAS` / `AI5_KEY_PASS` 解码出的固定 keystore（经 `AI5_KEYSTORE_FILE` 等环境变量传给 `build-apk.py`），缺失时 `--dev` 才回退 `build_root/dev-debug.keystore`；严禁把 keystore 或密码提交进仓库或写入日志。
 5. **编码规范**
    - 全仓库文本使用 UTF-8（无 BOM）与 `LF` 行尾（`*.patch` 在 `.gitattributes` 中设为 `-text`）。
 

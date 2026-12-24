@@ -17,7 +17,7 @@ on:
         default: ""
         type: string
       use_dev_signing:
-        description: "无正式签名证书时使用临时调试密钥（仅在未填 release_tag 的测试构建生效）"
+        description: "无固定签名密钥时回退临时调试密钥（仅在未填 release_tag 的测试构建生效）"
         required: false
         default: "true"
         type: string
@@ -68,42 +68,44 @@ jobs:
           python3 tools/ai5/check-host-manifest.py
           python3 tools/ai5/verify-upstream.py --source "${{ runner.temp }}/ai5-src" --patched
 
-      - name: 准备正式签名证书（可选）
-        if: ${{ inputs.release_tag != '' && inputs.use_dev_signing != 'true' }}
+      - name: 准备固定签名密钥（GitHub Secrets）
         env:
           KEYSTORE_B64: ${{ secrets.AI5_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.AI5_STORE_PASS }}
+          KEY_ALIAS: ${{ secrets.AI5_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.AI5_KEY_PASS }}
+          FORMAL: ${{ inputs.release_tag != '' && inputs.use_dev_signing != 'true' }}
         run: |
           if [ -z "$KEYSTORE_B64" ]; then
-            echo "缺少 AI5_KEYSTORE_BASE64 密钥，无法进行正式签名" >&2
-            exit 1
+            if [ "$FORMAL" = "true" ]; then
+              echo "缺少 AI5_KEYSTORE_BASE64 密钥，无法进行正式签名" >&2
+              exit 1
+            fi
+            echo "未配置 AI5_KEYSTORE_BASE64，回退到临时调试签名（每次构建签名不同）" >&2
+            exit 0
           fi
-          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/ai5-release.keystore"
+          for name in STORE_PASS KEY_ALIAS KEY_PASS; do
+            if [ -z "${!name}" ]; then
+              echo "缺少固定签名密钥参数：$name" >&2
+              exit 1
+            fi
+          done
+          KS="$RUNNER_TEMP/ai5-sign.keystore"
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$KS"
+          {
+            echo "AI5_KEYSTORE_FILE=$KS"
+            echo "AI5_STORE_PASS=$STORE_PASS"
+            echo "AI5_KEY_ALIAS=$KEY_ALIAS"
+            echo "AI5_KEY_PASS=$KEY_PASS"
+          } >> "$GITHUB_ENV"
 
-      - name: 构建 APK（开发调试签名）
-        if: ${{ inputs.release_tag == '' || inputs.use_dev_signing == 'true' }}
+      - name: 构建 APK（固定签名；未配置 Secrets 时回退调试签名）
         run: |
           python3 tools/ai5/build-apk.py --dev \
             --source "${{ runner.temp }}/ai5-src" \
             --build-root "${{ runner.temp }}/ai5-build" \
             --skip-apply-patches \
             --abis arm64-v8a,x86_64
-
-      - name: 构建 APK（正式 Release 签名）
-        if: ${{ inputs.release_tag != '' && inputs.use_dev_signing != 'true' }}
-        env:
-          STORE_PASS: ${{ secrets.AI5_STORE_PASS }}
-          KEY_ALIAS: ${{ secrets.AI5_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.AI5_KEY_PASS }}
-        run: |
-          python3 tools/ai5/build-apk.py \
-            --source "${{ runner.temp }}/ai5-src" \
-            --build-root "${{ runner.temp }}/ai5-build" \
-            --skip-apply-patches \
-            --abis arm64-v8a,x86_64 \
-            --keystore "$RUNNER_TEMP/ai5-release.keystore" \
-            --store-pass "$STORE_PASS" \
-            --key-alias "$KEY_ALIAS" \
-            --key-pass "$KEY_PASS"
 
       - name: 回写锁文件到 main（发版时）
         if: ${{ inputs.release_tag != '' && steps.sync.outputs.changed == 'true' }}

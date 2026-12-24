@@ -43,6 +43,33 @@ jobs:
           fi
           python3 tools/ai5/sync-upstream.py "${ARGS[@]}"
 
+      - name: 准备固定签名密钥（GitHub Secrets；未配置时回退临时调试签名）
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.AI5_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.AI5_STORE_PASS }}
+          KEY_ALIAS: ${{ secrets.AI5_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.AI5_KEY_PASS }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "未配置 AI5_KEYSTORE_BASE64，回退到临时调试签名（每次构建签名不同）" >&2
+            exit 0
+          fi
+          for name in STORE_PASS KEY_ALIAS KEY_PASS; do
+            if [ -z "${!name}" ]; then
+              echo "缺少固定签名密钥参数：$name" >&2
+              exit 1
+            fi
+          done
+          KS="$RUNNER_TEMP/ai5-sign.keystore"
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$KS"
+          {
+            echo "AI5_KEYSTORE_FILE=$KS"
+            echo "AI5_STORE_PASS=$STORE_PASS"
+            echo "AI5_KEY_ALIAS=$KEY_ALIAS"
+            echo "AI5_KEY_PASS=$KEY_PASS"
+          } >> "$GITHUB_ENV"
+
       - name: 若发生变更则重跑全套静态校验与全链路构建
         if: steps.sync.outputs.changed == 'true'
         run: |
