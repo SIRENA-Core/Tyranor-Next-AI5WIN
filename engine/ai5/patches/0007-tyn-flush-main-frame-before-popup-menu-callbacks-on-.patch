@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Weiss-UltimateSavior <weiss450006@gmail.com>
+Date: Thu, 24 Dec 2026 22:26:49 +0800
+Subject: [PATCH] tyn: flush main frame before popup menu callbacks on Android
+
+
+diff --git a/src/popup_menu.c b/src/popup_menu.c
+index 64ce9d011c0837325e824f1b83b1a371cc2124ea..65b303434a7f89c0f51dd70ba7a557caeb8bf180 100644
+--- a/src/popup_menu.c
++++ b/src/popup_menu.c
+@@ -633,6 +633,15 @@ static bool window_is_related(struct menu_window *m, int window_id)
+ 		|| window_is_parent(m, window_id);
+ }
+ 
++#ifdef __ANDROID__
++static void popup_android_flush_after_close(void)
++{
++	// 叠加菜单关闭后立即重绘主画面，避免后续模态弹窗（如退出确认）背后残留菜单最后一帧
++	gfx_screen_dirty();
++	gfx_update();
++}
++#endif
++
+ static void popup_window_activate(struct menu_window *m)
+ {
+ 	if (!m->selected || !m->selected->active)
+@@ -640,11 +649,17 @@ static void popup_window_activate(struct menu_window *m)
+ 	if (m->selected->type == MENU_ENTRY_LABEL) {
+ 		struct menu_label *label = &m->selected->label;
+ 		popup_window_close_all(m);
++#ifdef __ANDROID__
++		popup_android_flush_after_close();
++#endif
+ 		if (label->on_click)
+ 			label->on_click(label->data);
+ 	} else if (m->selected->type == MENU_ENTRY_RADIO) {
+ 		struct menu_radio *radio = &m->selected->radio;
+ 		popup_window_close_all(m);
++#ifdef __ANDROID__
++		popup_android_flush_after_close();
++#endif
+ 		if (radio->on_click)
+ 			radio->on_click(radio->index, radio->data);
+ 	}

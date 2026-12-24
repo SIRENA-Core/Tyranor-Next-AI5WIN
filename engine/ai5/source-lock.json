@@ -39,6 +39,10 @@
       {
         "file": "0006-tyn-add-collapsible-virtual-pad-toggle.patch",
         "sha256": "308ea3c1d541be9963b3666c435416dfb3d6ca45174268e0384654e9810b5ece"
+      },
+      {
+        "file": "0007-tyn-flush-main-frame-before-popup-menu-callbacks-on-.patch",
+        "sha256": "2a3cd86ae27d11bb53415534a6e49ab5af9fdb3e7f9f2738944dd0db82c33881"
       }
     ]
   },

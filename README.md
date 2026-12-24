@@ -22,6 +22,7 @@
 - **触摸与虚拟按键**（补丁 0002/0004/0006）：SDL 的触摸合成鼠标事件被接管——**轻点**=左键（`ACTIVATE`）、**长按 450ms**=右键（`CANCEL`）、拖动只移动指针；右下角绘制半透明虚拟按键条，按下即触发、抬起释放（支持按住 Ctrl/Shift 持续快进，滑出按钮即松开；按游戏默认：YU-NO 等 `CANCEL,CTRL,SPACE`，遗作 `CANCEL,SPACE,S,L`，臭作 `CANCEL,SPACE,F1,MENU`），最右侧带**收起/展开图标**（展开态 `>` 收起为角落 `<`，再点展开；`AI5SDL2.INI` 可用 `[AI5SDL2] VIRTUALPAD=0` 彻底关闭、`VIRTUALPADKEYS=...` 自定义，逗号分隔：`CANCEL/SPACE/CTRL/SHIFT/L/S/TAB/...`、SDL 键名如 `F1`、特殊 `MENU`=中键点击）。
 - **Restart**（补丁 0003）：Android 上 `execv` 无效，`restart()` 改为经 JNI 调用 `Ai5Activity.relaunchGame()` 重启游戏进程（臭作菜单使用）。
 - **单窗口叠加层**（补丁 0005）：SDL Android 仅支持单窗口（第二窗口会直接报错），臭作的 `SPACE` 日程表、`F1` 状态栏与 `MENU` 上下文菜单（含 Restart/Quit）改为主窗口逻辑坐标叠加渲染；日程表按视口缩放并支持左右滑动滚屏与网格点击，弹出菜单支持触摸悬停/点击/子菜单、长按或 Esc 或点外部关闭（底部预留虚拟键条高度）。
+- **弹窗样式**：播放器内 SDL 消息框（Fatal Error、Really Quit? 等）由 `Ai5Activity` 复写 `messageboxCreateAndShow` 渲染为 **MD3 深色风格** Dialog（28dp 圆角 tonal 容器、24sp 标题、14sp 正文、右侧胶囊按钮，默认按钮填充 tonal、其余文本按钮 + ripple；不引入 AndroidX/Material 依赖、未改动 SDL 模板文件）；补丁 0007 保证从弹出菜单触发弹窗前先重绘主画面，避免菜单残影。
 - **构建产物**：`libmain.so` 由 `tools/ai5/build-apk.py` 在仓库外用 Meson 交叉编译上游 + 补丁得到，内嵌字体；`libSDL2.so` 等依赖由 `build-deps.py` 按锁定版本从源码用 NDK 交叉编译。
 
 ## 构建

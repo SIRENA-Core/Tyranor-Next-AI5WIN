@@ -5,3 +5,4 @@
 0004-tyn-fix-Android-touch-coordinates-and-virtual-pad-re.patch
 0005-tyn-add-Android-single-window-overlay-for-auxiliary-.patch
 0006-tyn-add-collapsible-virtual-pad-toggle.patch
+0007-tyn-flush-main-frame-before-popup-menu-callbacks-on-.patch
